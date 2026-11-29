@@ -18,6 +18,7 @@ const chunkedWiring = require('./chunked-wiring.cjs');
 const {coverageParts} = require('./coverage-plan.cjs');
 const {AGENTS, AwaitingAgent, SESSION_RULE, suggestSession, createExchange, respond} = require('./local-agent.cjs');
 const gate = require('./coverage-gate.cjs');
+const {defaultLog, failureReason} = require('./verification-log.cjs');
 const pinning = require('./engine-pin.cjs');
 const {createReuse} = require('./review-reuse.cjs');
 const {recordRequirement} = require('./review-requirement.cjs');
@@ -60,7 +61,7 @@ function verificationEnvironment(environment = process.env) {
   return Object.fromEntries(Object.entries(environment).filter(([name]) => !/(?:KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL)/i.test(name)));
 }
 
-function executeVerification({directory, config, additional = [], run = cp.spawnSync}) {
+function executeVerification({directory, config, additional = [], run = cp.spawnSync, log = defaultLog(run)}) {
   const env = verificationEnvironment();
   const parts = coverageParts(config, {allowUnsupported: true});
   const commands = [];
@@ -81,8 +82,10 @@ function executeVerification({directory, config, additional = [], run = cp.spawn
   const before = parts.map(observe);
   const execute = argv => {
     let result;
+    log?.start(argv);
     try {result = run(argv[0], argv.slice(1), {cwd: directory, encoding: 'utf8', timeout: 300000, maxBuffer: 3000000, env}) || {status: null, error: new Error('Verification process returned no result')};}
     catch (error) {result = {status: null, error};}
+    log?.end(argv, result);
     const stdout = result.stdout || ''; const stderr = result.stderr || '';
     // Signing material must never become model evidence, including on failure.
     if (/-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----/.test(stdout + stderr)) throw new Error('Private signing material appeared in verification output; it cannot enter review evidence');
@@ -98,6 +101,7 @@ function executeVerification({directory, config, additional = [], run = cp.spawn
       ...(result.error ? {error: {code: result.error.code || null, message: result.error.message}} : {}),
       ...(result.signal ? {signal: result.signal} : {})});
   };
+  log?.open();
   for (const argv of config.verification) execute(argv);
   const observed = parts.map(observe);
   const reports = parts.map((part, index) => ({...part, report_digest: observed[index].report_digest}));
@@ -112,6 +116,7 @@ function executeVerification({directory, config, additional = [], run = cp.spawn
     } catch (error) {coverageError = error.message || 'Native coverage could not be measured';}
   }
   for (const argv of additional) execute(argv);
+  log?.close();
   if (additional.length && observed.some((part, index) => digest(part) !== digest(observe(parts[index])))) {
     throw new Error('Additional checks changed accepted coverage artifacts');
   }
@@ -121,9 +126,13 @@ function executeVerification({directory, config, additional = [], run = cp.spawn
     exact_coverage: counts, coverage: {status: coverageError ? 'unavailable' : exact ? 'exact' : 'below_threshold',
       passed: Boolean(exact && fresh), artifact_freshness: fresh ? 'observed_current_run' : 'unverified',
       ...(coverageError ? {error: coverageError} : {})}, local_config_digest: digest(config)};
-  if (config.version === 1) return {...verification, report_digest: reports[0].report_digest};
-  return {...verification, coverage_reports: reports.map((part, index) => ({...part,
-    exact_coverage: measured ? measured.parts[index].counts : null})), report_digest: digest(reports)};
+  const reason = failureReason(verification, parts, measured && (config.version === 1 ? [measured] : measured.parts.map(part => part.counts)));
+  log?.finish(reason);
+  // Not enumerable: the reason is for the caller's log and is not part of the signed evidence.
+  const explained = result => Object.defineProperty(result, 'reason', {value: reason});
+  if (config.version === 1) return explained({...verification, report_digest: reports[0].report_digest});
+  return explained({...verification, coverage_reports: reports.map((part, index) => ({...part,
+    exact_coverage: measured ? measured.parts[index].counts : null})), report_digest: digest(reports)});
 }
 
 function reviewStatus(technical = {}) {

@@ -90,3 +90,12 @@ Do not remove a local checkout's referenced trace directory during cleanup until
 the complete started/manifest/raw/spec files are archived and hash-verified.
 Record the original path and stable archive/artifact location together; a hash
 without the retained full bytes is insufficient evidence.
+
+## What a failed CI step prints
+
+Inside GitHub Actions a real verification run writes, on standard error, each
+command's index and argv when it starts and its exit status and duration when it
+ends. When the step exits nonzero, the last line is `clouseau: failed:` followed
+by the failing command and its status, the coverage condition, or the signal that
+interrupted the run. These lines are not part of the evidence and change nothing
+about what passes.

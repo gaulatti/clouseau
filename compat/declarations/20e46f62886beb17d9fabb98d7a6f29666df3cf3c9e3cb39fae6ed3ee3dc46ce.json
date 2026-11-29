@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "decision": "compatible",
+  "changes": [
+    {
+      "path": "src/local-cli.cjs",
+      "mode": 0,
+      "sha256": "a03e63cc3ba32a7b45dd40747fd01ae4135e0fa8d1cd616351896e53fd041ad2"
+    },
+    {
+      "path": "src/verification-log.cjs",
+      "mode": 0,
+      "sha256": "d16c6546dbee29ccd2cc3dcf04552803a5bfb3d61d84627b968c04d69852edcc"
+    }
+  ]
+}
