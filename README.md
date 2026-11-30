@@ -35,6 +35,9 @@ protected auto-merge. Humans decide genuine purpose and authority questions.
 Technical uncertainty goes to automated investigation and cannot be waived by
 an intent comment. Version 1 remains explicit compatibility for existing pins.
 
+The [dormant Vite test-source qualification](docs/vite-test-provenance.md) documents issue #262,
+its exact-source limits and the separate activation/compiled-provenance boundary.
+
 ## Ownership
 
 Clouseau contains the coverage checker, regression tests, PR intent review rules,

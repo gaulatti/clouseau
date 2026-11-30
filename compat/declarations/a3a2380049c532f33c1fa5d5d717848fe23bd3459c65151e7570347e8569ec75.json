@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "decision": "incompatible",
+  "changes": [
+    {
+      "path": "src/acceptance.cjs",
+      "mode": 0,
+      "sha256": "ee33df56fd47af73b5a272fe982fad6cf24eefcea8ccd66b83c49c933ed31ec1"
+    },
+    {
+      "path": "src/vite-test-provenance.cjs",
+      "mode": 0,
+      "sha256": "eb8acecfaa96c5db559d57aacbfcdd617b563bbaf3a138aca0366fcc69f7a2e9"
+    }
+  ]
+}
