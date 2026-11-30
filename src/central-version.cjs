@@ -94,8 +94,13 @@ function engineEvidence(filename, reviewerSha) {
 function readEngineEvidence(filename, reviewerSha, root = path.join(__dirname, '..')) {
   const {relative, ref} = engineEvidence(filename, reviewerSha);
   let bytes;
-  if (ref === reviewerSha) bytes = fs.readFileSync(path.join(root, relative));
-  else {
+  if (ref === reviewerSha) {
+    try {bytes = fs.readFileSync(path.join(root, relative));}
+    catch (error) {
+      if (error.code === 'ENOENT') throw Object.assign(new Error(`Engine file ${relative} does not exist at ${ref}`), {code: 'ENGINE_PATH_ABSENT'});
+      throw error;
+    }
+  } else {
     try {cp.execFileSync('git', ['-C', root, 'cat-file', '-e', `${ref}^{commit}`], {stdio: 'ignore'});}
     catch {cp.execFileSync('git', ['-C', root, 'fetch', '--quiet', '--no-write-fetch-head', '--no-tags', '--depth=1', `https://github.com/${SOURCE.repository}.git`, ref], {stdio: 'pipe', timeout: 30000});}
     let kind;

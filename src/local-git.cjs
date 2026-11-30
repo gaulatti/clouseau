@@ -176,8 +176,9 @@ function collectLocal({directory, base, request, technical, ciConfig = null, rev
       const present = new Set(Object.keys(snapshot.sources));
       let id;
       try { id = source(filename, head); } catch (error) {
-        if (!(error instanceof SourceNotFound)) throw error;
-        omitSource(snapshot, filename, 'not found at the head revision');
+        // A frozen-engine path (`.clouseau-ci/...`) the engine revision never had is absent the same way.
+        if (!(error instanceof SourceNotFound) && error.code !== 'ENGINE_PATH_ABSENT') throw error;
+        omitSource(snapshot, filename, error instanceof SourceNotFound ? 'not found at the head revision' : 'not found at the engine revision');
         continue;
       }
       // A requested source that would take the evidence past its budget is omitted with the hosted review's reason, by the
