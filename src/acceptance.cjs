@@ -256,7 +256,7 @@ const resolveImport = (from, specifier, known) => PY_PATH.test(from) ? resolvePy
 // Principled coverage: a changed JS/TS file is covered when a supplied test imports it directly, or
 // imports a supplied file (a changed caller, a barrel) that imports it, transitively. Only supplied
 // files can be intermediates; a file with no path from any test is not covered.
-function reachedByTests(snapshot) {
+function reachedByTests(snapshot, {viteProvenance = null} = {}) {
   const sources = Object.values(snapshot.sources).filter(source => source.ref === snapshot.head_sha && source.kind === 'source' && LINKABLE_PATH.test(source.path));
   const known = [...new Set([...sources.map(source => source.path), ...snapshot.files.map(file => file.path), ...(snapshot.test_imports || []).map(item => item.path)])];
   const edges = new Map(sources.map(source => [source.path, importsOf(source.path, source.content)]));
@@ -274,14 +274,22 @@ function reachedByTests(snapshot) {
       }
     }
   }
+  // Dormant #262 qualification. Only an explicit engine caller can supply the immutable head
+  // tree and recipe working directories; no production caller does. Snapshot fields cannot enable it.
+  // Exact edges never pass through the legacy stem/alias resolver above.
+  if (viteProvenance) {
+    for (const [target, tests] of require('./vite-test-provenance.cjs').viteTestLinks(snapshot, viteProvenance, isTestPath)) {
+      reached.set(target, [...new Set([...(reached.get(target) || []), ...tests])]);
+    }
+  }
   return reached;
 }
 
 // Controller-computed linkage shown to the reviewers: which supplied or discovered tests exercise each
 // changed code file, directly or through supplied callers and barrels. A reviewer must not report
 // "no test imports this file" for a file listed here.
-function coveringTests(snapshot) {
-  const reached = reachedByTests(snapshot);
+function coveringTests(snapshot, qualification) {
+  const reached = reachedByTests(snapshot, qualification);
   return Object.fromEntries(snapshot.files.filter(file => file.status !== 'removed' && isCodePath(file.path))
     .map(file => [file.path, (reached.get(file.path) || []).slice(0, 5)]));
 }
@@ -424,7 +432,7 @@ function rustTested(snapshot, file, patch) {
 // integrity or completeness gate, or changed production code with no supplied
 // test that imports it, is missing verification and holds automatic approval.
 // A test for one file never satisfies a different changed file.
-function approvalHold(report, snapshot) {
+function approvalHold(report, snapshot, qualification) {
   const gate = name => report.gates.find(item => item.name === name).state;
   // The test gate matters when production code changed, or when a test change removes lines (an
   // added assertion that duplicates coverage is harmless). Documentation, data and fixtures have
@@ -436,7 +444,7 @@ function approvalHold(report, snapshot) {
     [...(report.coverage?.sources || []), ...(report.coverage?.dependencies || [])].some(item => item.state === 'missing');
   if (testMatters && gate('test_integrity') === 'unresolved') return 'test integrity is unresolved';
   if (executable.length && missing && gate('review_completeness') === 'unresolved') return 'review completeness is unresolved';
-  const reached = reachedByTests(snapshot);
+  const reached = reachedByTests(snapshot, qualification);
   // A file whose head source has no nonblank line (an empty package marker such as an __init__.py) holds no statement, so
   // there is no production code in it for a test to exercise. A head that was not supplied is not evidence of emptiness.
   const empty = file => typeof snapshot.sources[file.head_source]?.content === 'string' && !snapshot.sources[file.head_source].content.trim();
