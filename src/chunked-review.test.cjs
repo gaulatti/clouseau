@@ -90,6 +90,10 @@ function harness(snapshot, plan, options = {}) {
             factors: Object.fromEntries(FACTORS.defect.map(name => [name, {evidence, reason: 'Synthetic observation.'}])),
             blast_radius: 1, opportunity: {mechanical: false, beneficial: false, within_scope: false, verified: false}, repair_paths: view.paths}];
         }
+        if (options.unitMissing && view.paths.includes('src/a.cjs')) {
+          report.coverage.dependencies.push(...options.unitMissing.map(path => ({path, state: 'missing', reason: 'Outside this unit.'})));
+          report.gates.find(gate => gate.name === 'review_completeness').state = 'unresolved';
+        }
         value = options.sourceRequest ? {kind: 'source_request', report: null, request_sources: ['x.js']} : {kind: 'report', report, request_sources: []};
       } else if (task.phase === 'integration') {
         const packet = JSON.parse(task.prompt.slice(task.prompt.lastIndexOf('\n') + 1));
@@ -374,5 +378,37 @@ test('merging requires every seam dispositioned exactly once by well-formed inte
     [{seams: ['zz'], dispositions: [{seam: 'zz', state: 'checked', reason: 'ok'}]}], [entry, entry]]) {
     assert.throws(() => mergeWithIntegration({reports: [], integration, snapshot, seams: [seam('s1')]}),
       error => error.code === 'integration_invalid');
+  }
+});
+
+
+test('unit missing dependencies clear only for their checked seam with exact frozen proof from both endpoints', async () => {
+  const snapshot = combined(); const plan = planOf(snapshot);
+  const edge = seam('s1');
+  for (const end of [edge.a, edge.b]) end.unit = plan.units.find(unit => unit.owned.includes(end.path)).id;
+  const proof = ['a.head', 'b.head'].map(source => ({source, start: 1, end: 1, quote: snapshot.sources[source].content.split('\n')[0]}));
+  for (const scenario of [
+    {state: 'checked', evidence: proof, expected: 'satisfied'},
+    {state: 'checked', evidence: proof.slice(0, 1), expected: 'unresolved'},
+    {state: 'checked', expected: 'unresolved'},
+    {state: 'missing', evidence: proof, expected: 'unresolved'},
+    {state: 'finding', evidence: proof, expected: 'unresolved'},
+    {state: 'checked', evidence: proof, extra: 'src/uncovered.cjs', expected: 'unresolved'},
+  ]) {
+    const {expected, extra, ...answer} = scenario;
+    const h = harness(snapshot, plan, {unitMissing: ['src/b.cjs', ...(extra ? [extra] : [])],
+      integration: () => ({dispositions: [{seam: 's1', reason: 'Read the frozen seam.', ...answer}]})});
+    const out = await run(snapshot, plan, h, {seams: [edge]});
+    assert.equal(out.reviews[0].report.gates.find(gate => gate.name === 'review_completeness').state, expected);
+  }
+});
+
+test('all-missing integration without frozen citations fails the session and forged citations cannot rescue it', async () => {
+  const snapshot = combined(); const plan = planOf(snapshot);
+  for (const evidence of [undefined, [], [{source: 'unknown', start: 1, end: 1, quote: 'made up'}],
+    [{source: 'a.head', start: 1, end: 1, quote: 'wrong checkout'}]]) {
+    const h = harness(snapshot, plan, {integration: () => ({dispositions: [{seam: 's1', state: 'missing', reason: 'Cannot find the sources.',
+      ...(evidence === undefined ? {} : {evidence})}]})});
+    await assert.rejects(run(snapshot, plan, h, {seams: [seam('s1')]}), /frozen-source/);
   }
 });

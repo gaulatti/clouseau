@@ -72,7 +72,11 @@ test('a seam the integration pass cannot check holds approval', () => largeFixtu
   assert.equal(assessment.cause, undefined);
   await assert.rejects(f.gate(assessment), /Clouseau review_incomplete/);
   assert.equal(names(f).includes('approve'), false);
-}, {config: ENABLED, provider: {dispositions: ids => ids.map(seam => ({seam, state: 'missing', reason: 'The packet does not show the other end.'}))}}));
+}, {config: ENABLED, provider: {dispositions: (ids, task) => {
+  const packet = JSON.parse(task.prompt.split('\n').at(-1));
+  return ids.map(seam => ({seam, state: 'missing', reason: 'The frozen window does not establish the whole contract.',
+    evidence: packet.seams.find(item => item.id === seam).frozen_sources.map(({source, start, end, quote}) => ({source, start, end, quote}))}));
+}}}));
 
 test('seams beyond the protected integration limit are recorded as missing, never skipped', () => largeFixture(async f => {
   const assessment = await f.assess();

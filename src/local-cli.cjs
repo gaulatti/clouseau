@@ -374,6 +374,7 @@ async function runReview(args, {ask = askHarness, execute = cp.execFileSync, ver
   const exchange = agent ? createExchange({directory: agentDirectory, agent,
     journal: entry => fs.appendFileSync(journal, JSON.stringify(entry) + '\n', {mode: 0o600})}) : null;
   const session = async task => {
+    if (task.phase === 'integration') task = {...task, prompt: `Frozen snapshot.json: ${path.join(cache, 'snapshot.json')}; source root: sources.\n${task.prompt}`};
     if (exchange) return exchange.ask(task);
     fs.appendFileSync(journal, JSON.stringify({role: task.role, phase: task.phase, status: 'started',
       request_digest: digest(task)}) + '\n', {mode: 0o600});

@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "decision": "incompatible",
+  "changes": [
+    {
+      "path": "src/chunked-review.cjs",
+      "mode": 0,
+      "sha256": "daeb6fe4264857d856f7f96e01a9405cec614ada1031da29d7c8612eb39d0f98"
+    },
+    {
+      "path": "src/integration-evidence.cjs",
+      "mode": 0,
+      "sha256": "6a6a44d44259d3c5d33158a43aa86b88c2f8f1a4c3051c56b5347e53af486f05"
+    },
+    {
+      "path": "src/local-cli.cjs",
+      "mode": 0,
+      "sha256": "9bedbe6a0b138968d7eeb5c0bef64a67a932cf9eca828e74bb6703cbfed281d0"
+    }
+  ]
+}
