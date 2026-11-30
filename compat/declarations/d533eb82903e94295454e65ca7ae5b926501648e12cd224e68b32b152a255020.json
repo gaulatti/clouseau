@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "decision": "compatible",
+  "changes": [
+    {
+      "path": "src/central-version.cjs",
+      "mode": 0,
+      "sha256": "9efe48bc82f8336e26f08f81ca0af71c1ab4e99bdd6d3b7cc7d345020d9cb6cd"
+    },
+    {
+      "path": "src/local-git.cjs",
+      "mode": 0,
+      "sha256": "9f441be5e76037e6712d8501265914a7c42ebc016a67656bb331e429da5c7824"
+    }
+  ]
+}

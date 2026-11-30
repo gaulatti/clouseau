@@ -97,7 +97,11 @@ test('local evidence can inspect the frozen public engine without a consumer CI 
   const read = fs.readFileSync;
   for (const content of ['binary\0source', 'x'.repeat(300001)]) {
     t.mock.method(fs, 'readFileSync', (filename, ...args) => filename === path.join(__dirname, 'config.cjs') ? Buffer.from(content) : read(filename, ...args));
-    await assert.rejects(collected.addSources(['.clouseau-ci/src/config.cjs']), /Binary or oversized engine/);
+    // A requested engine file that is binary or oversized is an omitted source, not a failed review.
+    const fresh = collectLocal({directory: f.directory, base: f.base, request: 'Inspect the shared action.', technical: {fixture_only: true}, reviewerSha: 'e'.repeat(40)});
+    await fresh.addSources(['.clouseau-ci/src/config.cjs']);
+    assert.deepEqual(fresh.snapshot.omitted_sources.map(item => item.path), ['.clouseau-ci/src/config.cjs']);
+    assert.match(fresh.snapshot.omitted_sources[0].reason, /^binary or larger than the per-file evidence limit \(\d+ > 300000\)$/);
     t.mock.restoreAll();
   }
 }));
@@ -424,6 +428,61 @@ test('an explicit request at a historical engine revision records a path absent 
     await addSources(['.clouseau-ci/added-later.cjs']);
     assert.equal(snapshot.sources[`engine:${current}:added-later.cjs`].content, 'added after the historical revision');
     assert.equal(snapshot.omitted_sources.length, 1);
+  } finally { fs.rmSync(engine.root, {recursive: true, force: true}); }
+}));
+
+test('a requested file that is binary or over the per-file limit is an omitted source and the review continues', () => repository(async f => {
+  const reason = bytes => `binary or larger than the per-file evidence limit (${bytes} > 300000)`;
+  for (const unbounded of [false, true]) {
+    const {snapshot, addSources} = collectLocal({...f, request: 'Reject missing input.', technical: {}, unbounded});
+    await addSources(['docs-binary.bin', 'AGENTS.md']);
+    assert.ok(Object.values(snapshot.sources).some(source => source.path === 'AGENTS.md'));
+    const expected = [{path: 'docs-binary.bin', reason: reason(3)}];
+    if (!unbounded) {
+      await addSources(['docs-large.txt', 'docs-huge.txt']);
+      expected.push({path: 'docs-large.txt', reason: reason(300001)}, {path: 'docs-huge.txt', reason: reason(2500000)});
+      assert.ok(!Object.values(snapshot.sources).some(source => /docs-(large|huge)/.test(source.path)));
+    }
+    assert.deepEqual(snapshot.omitted_sources, expected);
+    // Later requests still work after an omission.
+    await addSources(['README.md']);
+    assert.ok(Object.values(snapshot.sources).some(source => source.path === 'README.md'));
+  }
+  // A changed file over the limit still fails the review exactly as before.
+  fs.writeFileSync(path.join(f.directory, 'src/handler.js'), 'x'.repeat(300001));
+  git(f.directory, ['add', '.']); git(f.directory, ['commit', '-qm', 'test: oversized changed file']);
+  assert.throws(() => collectLocal({...f, request: 'a', technical: {}}), /Binary or oversized local evidence/);
+}, directory => {
+  // Reference files already in the base, so they are requested evidence and not part of the change.
+  fs.writeFileSync(path.join(directory, 'docs-large.txt'), 'x'.repeat(300001));
+  fs.writeFileSync(path.join(directory, 'docs-binary.bin'), Buffer.from([1, 0, 2]));
+  // Past the 2,000,000 byte git read buffer the size is not known from the read: it is asked of git.
+  fs.writeFileSync(path.join(directory, 'docs-huge.txt'), 'y'.repeat(2500000));
+}));
+
+test('a requested frozen-engine file that is binary or over the limit is an omitted source, at the checkout and at a historical commit', t => repository(async f => {
+  const engine = engineRepository();
+  try {
+    fs.writeFileSync(path.join(engine.root, 'big.cjs'), 'z'.repeat(300001));
+    fs.writeFileSync(path.join(engine.root, 'blob.cjs'), Buffer.from([0, 0]));
+    const historical = engine.commit('historical engine');
+    fs.writeFileSync(path.join(engine.root, 'later.cjs'), 'later');
+    const current = engine.commit('current engine');
+    const {snapshot, addSources} = collectLocal({directory: f.directory, base: f.base, request: 'Inspect.', technical: {fixture_only: true}, reviewerSha: current, engineRoot: engine.root});
+    const reason = bytes => `binary or larger than the per-file evidence limit (${bytes} > 300000)`;
+    await addSources(['.clouseau-ci/big.cjs', '.clouseau-ci/blob.cjs', `.clouseau-ci/big.cjs@${historical}`, `.clouseau-ci/blob.cjs@${historical}`]);
+    assert.deepEqual(snapshot.omitted_sources, [
+      {path: '.clouseau-ci/big.cjs', reason: reason(300001)}, {path: '.clouseau-ci/blob.cjs', reason: reason(2)},
+      {path: `.clouseau-ci/big.cjs@${historical}`, reason: reason(300001)}, {path: `.clouseau-ci/blob.cjs@${historical}`, reason: reason(2)}]);
+    assert.ok(!Object.keys(snapshot.sources).some(id => id.startsWith('engine:') && /big|blob/.test(id)));
+    // Any other read failure still fails the review closed.
+    const read = fs.readFileSync;
+    t.mock.method(fs, 'readFileSync', (filename, ...args) => {
+      if (filename === path.join(engine.root, 'later.cjs')) throw Object.assign(new Error('EACCES: permission denied'), {code: 'EACCES'});
+      return read(filename, ...args);
+    });
+    await assert.rejects(addSources(['.clouseau-ci/later.cjs']), /EACCES/);
+    t.mock.restoreAll();
   } finally { fs.rmSync(engine.root, {recursive: true, force: true}); }
 }));
 

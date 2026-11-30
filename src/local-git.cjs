@@ -9,6 +9,7 @@ const {safePath, refresh, evidenceSize, omitSource, admitWithinBudget, BUDGET, U
 // Room kept free of the optional engine seed for sources a reviewer asks for later.
 const SEED_RESERVE = 150000;
 const {coverageParts} = require('./coverage-plan.cjs');
+const {EngineEvidenceTooLarge} = require('./central-version.cjs');
 const {MAX_BYTES, LOCKFILE_PATCH, LockfileError, isLockfile, lockfileEvidence, lockfileError} = require('./lockfile-summary.cjs');
 
 const FILE_LIMIT = 300000;
@@ -28,6 +29,20 @@ function lockfileText(directory, ref, filename) {
 // A repository path that is absent at the frozen head: structured, never a raw git failure.
 class SourceNotFound extends Error {
   constructor(filename) { super(`Path not found at the reviewed head: ${filename}`); this.reason = 'source_not_found'; this.path = filename; }
+}
+
+// A binary or over-limit file, carrying its size so a requested one can be omitted with the reason; the message is unchanged
+// for callers (changed files, lockfile fallback) that still fail on it.
+class OversizedEvidence extends Error {
+  constructor(bytes) { super('Binary or oversized local evidence'); this.reason = 'oversized_evidence'; this.bytes = bytes; }
+}
+
+// The size of a requested file that cannot be read as evidence, or null when the error is something else. A file past the
+// git read buffer fails before its size is known, so the committed size is asked of git.
+function oversizedBytes(directory, ref, filename, error) {
+  if (error instanceof OversizedEvidence || error instanceof EngineEvidenceTooLarge) return error.bytes;
+  if (error.code !== 'ENOBUFS') return null;
+  return Number(git(directory, ['cat-file', '-s', `${ref}:${filename}`]).trim());
 }
 
 function readLocalConfig(value) {
@@ -102,7 +117,7 @@ function collectLocal({directory, base, request, technical, ciConfig = null, rev
     if (snapshot.sources[id]) return id;
     if (!git(directory, ['ls-tree', ref, '--', filename]).trim()) throw new SourceNotFound(filename);
     const content = read('show', `${ref}:${filename}`);
-    if (content.includes('\0') || (!unbounded && Buffer.byteLength(content) > FILE_LIMIT)) throw new Error('Binary or oversized local evidence');
+    if (content.includes('\0') || (!unbounded && Buffer.byteLength(content) > FILE_LIMIT)) throw new OversizedEvidence(Buffer.byteLength(content));
     const contract = (ref === baseSha || (installation && ref === head)) && [config.readme, config.repository_policy].includes(filename);
     snapshot.sources[id] = {path: filename, ref, authority: contract ? 'trusted' : 'untrusted',
       kind: contract ? 'contract' : 'source', content};
@@ -177,8 +192,15 @@ function collectLocal({directory, base, request, technical, ciConfig = null, rev
       let id;
       try { id = source(filename, head); } catch (error) {
         // A frozen-engine path (`.clouseau-ci/...`) the engine revision never had is absent the same way.
-        if (!(error instanceof SourceNotFound) && error.code !== 'ENGINE_PATH_ABSENT') throw error;
-        omitSource(snapshot, filename, error instanceof SourceNotFound ? 'not found at the head revision' : 'not found at the engine revision');
+        if (error instanceof SourceNotFound || error.code === 'ENGINE_PATH_ABSENT') {
+          omitSource(snapshot, filename, error instanceof SourceNotFound ? 'not found at the head revision' : 'not found at the engine revision');
+          continue;
+        }
+        // A requested file that is binary or over the per-file limit is not evidence a reviewer can read; it is recorded as
+        // omitted, never an aborted review. (A changed file takes the same error through the loop above and still fails.)
+        const bytes = oversizedBytes(directory, head, filename, error);
+        if (bytes === null) throw error;
+        omitSource(snapshot, filename, `binary or larger than the per-file evidence limit (${bytes} > ${FILE_LIMIT})`);
         continue;
       }
       // A requested source that would take the evidence past its budget is omitted with the hosted review's reason, by the

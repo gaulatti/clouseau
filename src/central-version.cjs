@@ -102,6 +102,11 @@ function committedKind(root, ref, relative) {
   }
 }
 
+// Engine evidence that is binary or over the per-file limit; it carries its size so a requested one is omitted with the reason.
+class EngineEvidenceTooLarge extends Error {
+  constructor(bytes) { super('Binary or oversized engine evidence'); this.reason = 'oversized_evidence'; this.bytes = bytes; }
+}
+
 function readEngineEvidence(filename, reviewerSha, root = path.join(__dirname, '..')) {
   const {relative, ref} = engineEvidence(filename, reviewerSha);
   let bytes;
@@ -123,10 +128,10 @@ function readEngineEvidence(filename, reviewerSha, root = path.join(__dirname, '
     const kind = committedKind(root, ref, relative);
     if (!kind) throw engineAbsent(relative, ref);
     if (kind !== 'blob') throw new Error('Engine evidence must be a file');
-    bytes = cp.execFileSync('git', ['-C', root, 'show', `${ref}:${relative}`], {maxBuffer: 300000});
+    bytes = cp.execFileSync('git', ['-C', root, 'show', `${ref}:${relative}`], {maxBuffer: Infinity});
   }
   const content = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true}).decode(bytes);
-  if (content.includes('\0') || bytes.length > 300000) throw new Error('Binary or oversized engine evidence');
+  if (content.includes('\0') || bytes.length > 300000) throw new EngineEvidenceTooLarge(bytes.length);
   return content;
 }
 
@@ -166,4 +171,4 @@ function engineContext(snapshot) {
       .map(filename => `.clouseau-ci/${filename}@${ref}`))].slice(0, 32);
 }
 
-module.exports = {SOURCE, resolverReference, centralSource, resolveCentral, identifyEngine, verifyEngine, environmentEngine, acceptsEngine, engineEvidence, readEngineEvidence, engineContext};
+module.exports = {SOURCE, resolverReference, centralSource, resolveCentral, identifyEngine, verifyEngine, environmentEngine, acceptsEngine, engineEvidence, readEngineEvidence, engineContext, EngineEvidenceTooLarge};

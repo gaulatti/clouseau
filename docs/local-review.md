@@ -377,7 +377,9 @@ engine seed (roughly 380 KB) is collected only when a workflow change adds or ch
 `gaulatti/clouseau/scripts/resolve@main` (or an existing `@<sha>`) reference; an ordinary edit of a workflow that keeps its reference
 carries no engine source, and a reviewer can still request any of it. The seed is optional context: seed files that would use the last 150,000
 characters are listed in `omitted_sources` with a reason, and reviewers can still request them.
-A source a reviewer requests that would take the evidence past the 900,000-character budget is omitted the same way, with
+A source a reviewer requests that is binary (it contains a NUL byte) or larger than the 300,000-byte per-file limit (a repository file or a
+`.clouseau-ci/` engine file) is likewise omitted, with the reason `binary or larger than the per-file evidence limit (<bytes> > 300000)`, and
+the review continues; a changed file over the limit still fails as before. A source a reviewer requests that would take the evidence past the 900,000-character budget is omitted the same way, with
 the hosted review's reason `would exceed the total evidence budget` (one rule for both, `admitWithinBudget` in
 `src/acceptance-sources.cjs`); the rest of the request is still read and the review continues. The omission's own `omitted_sources`
 entry is counted after that check, so a review whose evidence is already within one such entry (about a hundred
@@ -1376,7 +1378,7 @@ nothing any more (the protected configuration still accepts `cap` and `max_units
 ### Unbounded collection
 
 `collectLocal({..., unbounded: true})` is the collector of a chunked review: a changed file, a patch or the combined
-snapshot of any size is read whole (binary evidence still fails closed), and the optional engine seed is never omitted for
+snapshot of any size is read whole (a changed binary file still fails closed; a requested one is omitted), and the optional engine seed is never omitted for
 size. Without the option nothing changes: one snapshot of at most 900,000 characters. The combined snapshot is reviewed in
 bounded views and stored as a multi-part receipt (`docs/chunked-record.md`).
 
