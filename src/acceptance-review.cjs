@@ -263,24 +263,31 @@ function validationSnapshot(snapshot, drafts = []) {
   return {...snapshot, prior_findings: [...(snapshot.prior_findings || []), ...drafts.flatMap(draft => draft.findings)]};
 }
 
+// Each concern of an earlier draft by this role that the report neither retains verbatim nor resolves. For a restatement
+// under its id, `retained` is the restatement and `field` the first of path, cause and obligation that differs.
+function unsettled(report, drafts) {
+  return drafts.flatMap(draft => draft.findings).flatMap(finding => {
+    const retained = report.findings.find(item => item.id === finding.id);
+    if (retained && sameConcern(retained, finding)) return [];
+    if (report.resolutions.some(item => item.id === finding.id)) return [];
+    return [{finding, retained, field: retained && ['path', 'cause', 'obligation'].find(key => retained[key] !== finding[key])}];
+  });
+}
+
 function validateInspection(report, snapshot, drafts = []) {
   const view = validationSnapshot(snapshot, drafts);
   validateFacts(report, view);
-  for (const finding of drafts.flatMap(draft => draft.findings)) {
-    const retained = report.findings.find(item => item.id === finding.id);
-    if (retained && sameConcern(retained, finding)) continue;
-    const resolution = report.resolutions.find(item => item.id === finding.id);
-    if (!resolution) {
-      // Name the concern and, for a restatement under its id, the first field that differs with the earlier draft's text, so a
-      // fresh session can retain it verbatim (or resolve it) instead of guessing. The text is the engine's own earlier draft.
-      const field = retained && ['path', 'cause', 'obligation'].find(key => retained[key] !== finding[key]);
-      const quoted = value => JSON.stringify(String(value).slice(0, 400));
-      throw new Error('A prior investigation concern requires explicit current-source counterevidence: ' + (field ?
-        `finding ${quoted(finding.id)} is restated with a different ${field} than the earlier draft; retain it with that ${field} verbatim ` +
-          `(${quoted(finding[field])}) or add a resolutions entry for it` :
-        `finding ${quoted(finding.id)} from the earlier draft is neither retained under that identifier nor resolved; retain its identifier, ` +
-          'cause, path and obligation verbatim or add a resolutions entry for it'));
-    }
+  const [open] = unsettled(report, drafts);
+  if (open) {
+    // Name the concern and, for a restatement under its id, the first field that differs with the earlier draft's text, so a
+    // fresh session can retain it verbatim (or resolve it) instead of guessing. The text is the engine's own earlier draft.
+    const {finding, field} = open;
+    const quoted = value => JSON.stringify(String(value).slice(0, 400));
+    throw new Error('A prior investigation concern requires explicit current-source counterevidence: ' + (field ?
+      `finding ${quoted(finding.id)} is restated with a different ${field} than the earlier draft; retain it with that ${field} verbatim ` +
+        `(${quoted(finding[field])}) or add a resolutions entry for it` :
+      `finding ${quoted(finding.id)} from the earlier draft is neither retained under that identifier nor resolved; retain its identifier, ` +
+        'cause, path and obligation verbatim or add a resolutions entry for it'));
   }
   return view;
 }
@@ -385,4 +392,4 @@ async function reviewChange(options) {
   return gradeInvestigations({...options, investigation});
 }
 
-module.exports = {template, modelTemplate, modelEvidence, canonicalReferences, materialize, validationSnapshot, validateInspection, inspect, combine, investigateChange, gradeInvestigations, reviewChange, changedAnchor};
+module.exports = {template, modelTemplate, modelEvidence, canonicalReferences, materialize, validationSnapshot, unsettled, carryForward, validateInspection, inspect, combine, investigateChange, gradeInvestigations, reviewChange, changedAnchor};

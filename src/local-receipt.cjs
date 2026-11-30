@@ -5,6 +5,7 @@ const {digest, validateReport} = require('./acceptance.cjs');
 const {refresh, safePath, fetchText} = require('./acceptance-sources.cjs');
 const {MAX_BYTES, LockfileError, isLockfile, lockfileEvidence} = require('./lockfile-summary.cjs');
 const {validateInspection, combine} = require('./acceptance-review.cjs');
+const {held} = require('./draft-discrepancy.cjs');
 const {engineDigest} = require('./local-version.cjs');
 const {reconcile} = require('./acceptance-ledger.cjs');
 const {centralSource, acceptsEngine} = require('./central-version.cjs');
@@ -109,7 +110,7 @@ function reviewDecision(record, {chunked = null} = {}) {
   reject(Array.isArray(result.reviews) && result.reviews.length === 2 &&
     result.reviews.map(item => item.role).join(',') === 'examiner,challenger', 'two independent roles required', 'record');
   const reviews = verifier ? verifier.reviews() : result.reviews.map(item => ({...item,
-    scores: validateReport(item.report, validateInspection(item.report, snapshot, item.drafts))}));
+    scores: held(validateReport(item.report, validateInspection(item.report, snapshot, item.drafts)), item)}));
   const prior = record.local_previous?.findings || [];
   reject(digest(snapshot.prior_findings) === digest(prior), 'local finding history differs from the reviewed evidence', 'record');
   const state = reconcile({...result, reviews}, snapshot, prior);

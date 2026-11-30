@@ -245,9 +245,8 @@ another request in the exchange, and allows three attempts per request. An answe
 rejection: `respond` strips it before validation and names it (`ignored: {count, fields}`, at most 20 paths) in its output,
 the registered response and the review journal (`observations.jsonl`). Only the stripped answer is validated, registered
 and hashed (`response_digest`). A missing required field, a wrong type or a value outside an enum still rejects. A rejected answer's reason is passed to the next
-attempt. When an examiner or challenger drops or rewords a concern from its own earlier draft, the reason names that finding.
-For a restatement under the same identifier, it also names the first field that differs (cause or obligation) and quotes the
-earlier text, so the next fresh session can retain it verbatim or resolve it with current-source counterevidence. Repeating
+attempt. An answer that disagrees with the role's own earlier draft is not rejected: it is a discrepancy, not a malformed
+answer (see [Draft discrepancies](#draft-discrepancies)). Repeating
 the identical `review` command then resumes: it reuses the one recorded
 verification, requires the same frozen evidence digest, replays accepted answers
 and stops at the next pending session. A request whose stored digest no longer
@@ -309,6 +308,27 @@ A source-line reference can be normalized only to an existing immutable catalog
 block containing that line. The controller preserves the observation and reads
 the literal source bytes; this correction needs no additional model request.
 Unknown sources, out-of-range lines and unsupplied blocks still stop review.
+
+### Draft discrepancies
+
+When a role investigates again (another role's source request changed the snapshot), its new answer must agree with its own
+earlier draft: every earlier concern is retained with its identifier, cause, path and obligation verbatim, or resolved with
+current-source counterevidence, and `reopenings` names only a `corrected` or `dismissed` finding. An answer that breaks this
+is a draft discrepancy, not a malformed answer, and it never ends the review without a record:
+
+1. The role is asked again **once**. The re-ask names each discrepancy and quotes the earlier draft's text (for a restatement,
+   the field that differs with both wordings; for a dropped concern, its earlier cause; for a reopening, the finding's
+   recorded state). The re-ask is not a source batch. An answer that settles it is accepted as usual.
+2. If it persists, the controller settles the report: the earlier concern is carried forward verbatim with its own evidence
+   (and graded like any other finding) and the reopening of a finding that was never closed is dropped. The role's review
+   records each discrepancy in `discrepancies`, and a role that would otherwise approve is held as `review_incomplete`, the
+   hold (`scores.hold`) naming them. A blocking finding or an integrity violation keeps its higher-priority decision. The
+   record is written as for any review, and recalculating its decision from the record derives the same hold. Such a review is
+never signed.
+
+A genuinely malformed answer is still rejected as before, even beside a discrepancy: a restatement that is itself invalid
+(an empty cause, for example) is not replaced by the earlier draft, and a reopening that names no earlier finding stays an
+invalid reopening. A chunked review unit has no record to hold a discrepancy, so a persisting one stops the review there.
 
 Reports and response journals stay outside source control. A completed identical
 input is not automatically reviewed again. Fix blocking findings, commit the

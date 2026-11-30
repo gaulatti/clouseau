@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "decision": "compatible",
+  "changes": [
+    {
+      "path": "src/acceptance-review.cjs",
+      "mode": 0,
+      "sha256": "d215d15c87c290d7773f811ad2f071da646f5a86b9c1bc20e6815a18da0879f0"
+    },
+    {
+      "path": "src/draft-discrepancy.cjs",
+      "mode": 0,
+      "sha256": "8956d36d65fb47623530e2ffc042aa195450eeedf485cd0e7074528f6e0827c8"
+    },
+    {
+      "path": "src/local-receipt.cjs",
+      "mode": 0,
+      "sha256": "eca4788aa692baa82904b36ffb0c5b8dd27718dbceafb285431473394f00680f"
+    },
+    {
+      "path": "src/local-review.cjs",
+      "mode": 0,
+      "sha256": "23f67624b754290c0dcf357f2fe89f6ecc4ec17bc0f3541d5db9b2e949fd3fd3"
+    }
+  ]
+}
