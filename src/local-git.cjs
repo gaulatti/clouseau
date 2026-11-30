@@ -8,7 +8,7 @@ const {safePath, refresh, evidenceSize, omitSource, admitWithinBudget, BUDGET, U
 
 // Room kept free of the optional engine seed for sources a reviewer asks for later.
 const SEED_RESERVE = 150000;
-const {coverageParts} = require('./coverage-plan.cjs');
+const {coverageParts, MAX_TIMEOUT_SECONDS} = require('./coverage-plan.cjs');
 const {MAX_BYTES, LOCKFILE_PATCH, LockfileError, isLockfile, lockfileEvidence, lockfileError} = require('./lockfile-summary.cjs');
 
 const FILE_LIMIT = 300000;
@@ -43,6 +43,16 @@ function readLocalConfig(value) {
   // Opt-in: `clouseau review` reviews against the open pull request's acceptance ledger, read through gh (review-history.cjs).
   if (Object.hasOwn(value, 'review_history') && value.review_history !== 'pull_request') {
     throw new Error('Invalid local-only Clouseau configuration: review_history must be "pull_request" when set');
+  }
+  // Opt-in: per-command verification timeouts, `{"<index of the command in verification>": seconds}` (docs/local-review.md).
+  if (Object.hasOwn(value, 'timeout_seconds')) {
+    const timeouts = value.timeout_seconds;
+    const valid = timeouts !== null && typeof timeouts === 'object' && !Array.isArray(timeouts) && Object.entries(timeouts).every(([index, seconds]) =>
+      /^(?:0|[1-9][0-9]*)$/.test(index) && Number(index) < value.verification.length && Number.isInteger(seconds) && seconds >= 1 && seconds <= MAX_TIMEOUT_SECONDS);
+    if (!valid) {
+      throw new Error('Invalid local-only Clouseau configuration: timeout_seconds must map the index of a verification command ' +
+        `to a whole number of seconds from 1 to ${MAX_TIMEOUT_SECONDS}`);
+    }
   }
   return value;
 }

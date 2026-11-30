@@ -9,6 +9,7 @@
     ["npm", "ci", "--prefix", ".github/tests", "--ignore-scripts", "--no-audit", "--no-fund"],
     ["npm", "test", "--prefix", ".github/tests"]
   ],
+  "timeout_seconds": {"0": 1800, "1": 900},
   "coverage": {
     "format": "lcov",
     "report": ".clouseau-work/node.lcov",

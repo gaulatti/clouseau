@@ -15,7 +15,7 @@ const {SOURCE, acceptsEngine} = require('./central-version.cjs');
 const {reconcile} = require('./acceptance-ledger.cjs');
 const {refresh, safePath, UNBOUNDED} = require('./acceptance-sources.cjs');
 const chunkedWiring = require('./chunked-wiring.cjs');
-const {coverageParts} = require('./coverage-plan.cjs');
+const {coverageParts, DEFAULT_TIMEOUT_SECONDS} = require('./coverage-plan.cjs');
 const {AGENTS, AwaitingAgent, SESSION_RULE, suggestSession, createExchange, respond} = require('./local-agent.cjs');
 const gate = require('./coverage-gate.cjs');
 const {defaultLog, failureReason} = require('./verification-log.cjs');
@@ -80,11 +80,16 @@ function executeVerification({directory, config, additional = [], run = cp.spawn
     }
   };
   const before = parts.map(observe);
-  const execute = argv => {
+  const execute = (argv, seconds = DEFAULT_TIMEOUT_SECONDS) => {
     let result;
     log?.start(argv);
-    try {result = run(argv[0], argv.slice(1), {cwd: directory, encoding: 'utf8', timeout: 300000, maxBuffer: 3000000, env}) || {status: null, error: new Error('Verification process returned no result')};}
+    // The command leads its own process group, so a timeout can end everything it started, not only the command itself.
+    try {result = run(argv[0], argv.slice(1), {cwd: directory, encoding: 'utf8', timeout: seconds * 1000, killSignal: 'SIGKILL', detached: true, maxBuffer: 3000000, env}) || {status: null, error: new Error('Verification process returned no result')};}
     catch (error) {result = {status: null, error};}
+    const timedOut = result.error?.code === 'ETIMEDOUT';
+    if (timedOut && result.pid > 1) {
+      try {process.kill(-result.pid, 'SIGKILL');} catch {/* the group is already gone */}
+    }
     log?.end(argv, result);
     const stdout = result.stdout || ''; const stderr = result.stderr || '';
     // Signing material must never become model evidence, including on failure.
@@ -99,10 +104,11 @@ function executeVerification({directory, config, additional = [], run = cp.spawn
     commands.push({argv, exit_code: Number.isInteger(result.status) ? result.status : null,
       stdout_digest: digest(stdout), stderr_digest: digest(stderr), ...tail(stdout, 'stdout'), ...tail(stderr, 'stderr'),
       ...(result.error ? {error: {code: result.error.code || null, message: result.error.message}} : {}),
+      ...(timedOut ? {timeout_seconds: seconds} : {}),
       ...(result.signal ? {signal: result.signal} : {})});
   };
   log?.open();
-  for (const argv of config.verification) execute(argv);
+  config.verification.forEach((argv, index) => execute(argv, config.timeout_seconds?.[index]));
   const observed = parts.map(observe);
   const reports = parts.map((part, index) => ({...part, report_digest: observed[index].report_digest}));
   const fresh = observed.every((part, index) => !part.error && part.stamp !== before[index].stamp);
@@ -204,7 +210,7 @@ async function runReview(args, {ask = askHarness, execute = cp.execFileSync, ver
   if (additionalText.length > 8000) throw new Error('Additional local checks exceed the input budget');
   const additional = JSON.parse(additionalText);
   if (!Array.isArray(additional) || additional.length > 8) throw new Error('Additional local checks require at most eight argument arrays');
-  if (additional.length) readLocalConfig({...config, verification: additional});
+  if (additional.length) readLocalConfig({...config, verification: additional, timeout_seconds: {}});
   const requestDigest = additional.length ? digest({request, additional}) : digest(request);
   let ciConfig = null;
   if (git(directory, ['ls-tree', base, '--', '.github/clouseau.json']).trim()) {

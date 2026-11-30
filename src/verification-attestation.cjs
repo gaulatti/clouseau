@@ -18,6 +18,9 @@ const GATE_MODES = ['exact', 'changed_lines', 'declared'];
 const describe = command => {
   const text = command.argv.join(' ');
   const shown = text.length > 120 ? `${text.slice(0, 117)}...` : text;
+  if (command.error?.code === 'ETIMEDOUT') {
+    return `${shown} timed out after ${command.timeout_seconds} s; raise timeout_seconds in the recipe or run on a quieter machine`;
+  }
   if (command.error) return `${shown} could not run (${command.error.code || command.error.message}); install the tool it needs`;
   if (command.signal) return `${shown} was stopped by ${command.signal}`;
   if (command.exit_code === null) return `${shown} did not exit`;

@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "decision": "compatible",
+  "changes": [
+    {
+      "path": "src/coverage-plan.cjs",
+      "mode": 0,
+      "sha256": "d3a2e4fe4469dd2eab431e605e3a96607d54dde16570d1daf2cdc92c4451f015"
+    },
+    {
+      "path": "src/local-cli.cjs",
+      "mode": 0,
+      "sha256": "761a98e2595c50654e897b05a67d20a052538c0cb9c300769e5a1c6b20db299c"
+    },
+    {
+      "path": "src/local-git.cjs",
+      "mode": 0,
+      "sha256": "9915fbfb66494322805c93242627ca581aa5c6ffc771d26ebcbca5d92886e088"
+    },
+    {
+      "path": "src/verification-attestation.cjs",
+      "mode": 0,
+      "sha256": "a08ff322ef3661093beb522987e43179bc63b39a57b1f40caa770b919c4226d4"
+    }
+  ]
+}
