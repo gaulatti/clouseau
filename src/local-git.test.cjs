@@ -380,3 +380,84 @@ test('a requested path absent at the head is recorded as omitted evidence, not a
   const error = new SourceNotFound('x/y.js');
   assert.equal(error.reason, 'source_not_found'); assert.equal(error.path, 'x/y.js');
 }));
+
+// ---- Engine absence (clouseau#273): what the engine commit lacks is answered from the commit, never the working tree.
+
+const engineRepository = () => {
+  const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'engine-commits-'));
+  git(root, ['init', '-q']);
+  const commit = message => {
+    git(root, ['add', '-A']);
+    git(root, ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', message]);
+    return git(root, ['rev-parse', 'HEAD']).trim();
+  };
+  return {root, commit};
+};
+
+const pinWorkflow = f => {
+  fs.mkdirSync(path.join(f.directory, '.github/workflows'), {recursive: true});
+  fs.writeFileSync(path.join(f.directory, '.github/workflows/ci.yml'), 'jobs:\n  resolve:\n    steps:\n      - uses: gaulatti/clouseau/scripts/resolve@main\n');
+  git(f.directory, ['add', '.']); git(f.directory, ['commit', '-qm', 'ci: install automatic resolver']);
+};
+
+test('an explicit request at a historical engine revision records a path absent from that commit and reads one the commit has', () => repository(async f => {
+  const engine = engineRepository();
+  try {
+    fs.writeFileSync(path.join(engine.root, 'shared.cjs'), 'shared at the historical revision');
+    const historical = engine.commit('historical engine');
+    fs.writeFileSync(path.join(engine.root, 'shared.cjs'), 'shared at the current revision');
+    fs.writeFileSync(path.join(engine.root, 'added-later.cjs'), 'added after the historical revision');
+    const current = engine.commit('current engine');
+    const {snapshot, addSources} = collectLocal({directory: f.directory, base: f.base, request: 'Inspect.', technical: {fixture_only: true}, reviewerSha: current, engineRoot: engine.root});
+    // The working tree holds added-later.cjs, but the historical commit does not: absence is answered from the commit.
+    assert.ok(fs.existsSync(path.join(engine.root, 'added-later.cjs')));
+    await addSources([`.clouseau-ci/added-later.cjs@${historical}`]);
+    assert.deepEqual(snapshot.omitted_sources, [{path: `.clouseau-ci/added-later.cjs@${historical}`, reason: 'not found at the engine revision'}]);
+    assert.ok(!Object.keys(snapshot.sources).some(id => id.includes('added-later.cjs')));
+    // A path that IS in that commit is read at that commit, not omitted and not taken from the current revision.
+    await addSources([`.clouseau-ci/shared.cjs@${historical}`]);
+    const source = snapshot.sources[`engine:${historical}:shared.cjs`];
+    assert.equal(source.content, 'shared at the historical revision');
+    assert.equal(source.ref, historical); assert.equal(source.path, `.clouseau-ci/shared.cjs@${historical}`);
+    assert.equal(snapshot.omitted_sources.length, 1);
+    // The same added file requested at the current revision exists there, so it is read: the revision decides.
+    await addSources(['.clouseau-ci/added-later.cjs']);
+    assert.equal(snapshot.sources[`engine:${current}:added-later.cjs`].content, 'added after the historical revision');
+    assert.equal(snapshot.omitted_sources.length, 1);
+  } finally { fs.rmSync(engine.root, {recursive: true, force: true}); }
+}));
+
+test('a current-engine seed path absent from the commit is skipped as optional', () => repository(f => {
+  const engine = engineRepository();
+  try {
+    fs.mkdirSync(path.join(engine.root, 'src'));
+    fs.writeFileSync(path.join(engine.root, 'src/config.cjs'), 'seeded config');
+    fs.writeFileSync(path.join(engine.root, 'action.yml'), 'seeded action');
+    const current = engine.commit('current engine without a receipt source');
+    pinWorkflow(f);
+    const {snapshot} = collectLocal({directory: f.directory, base: f.base, request: 'Pin the resolver.', technical: {fixture_only: true}, reviewerSha: current, engineRoot: engine.root});
+    const paths = Object.values(snapshot.sources).map(source => source.path);
+    // Seed paths the commit has are read; the seed paths it lacks (src/local-receipt.cjs among them) are skipped, not failures.
+    assert.deepEqual(paths.filter(filename => filename.startsWith('.clouseau-ci/')).sort(), ['.clouseau-ci/action.yml', '.clouseau-ci/src/config.cjs']);
+    assert.equal(snapshot.sources[`engine:${current}:src/config.cjs`].content, 'seeded config');
+    assert.ok(!paths.includes('.clouseau-ci/src/local-receipt.cjs'));
+    assert.equal(snapshot.omitted_sources, undefined);
+  } finally { fs.rmSync(engine.root, {recursive: true, force: true}); }
+}));
+
+test('a current-engine seed path the commit has but a sparse checkout lacks fails closed instead of being skipped', () => repository(f => {
+  const engine = engineRepository();
+  try {
+    fs.mkdirSync(path.join(engine.root, 'src'));
+    fs.writeFileSync(path.join(engine.root, 'src/config.cjs'), 'seeded config');
+    fs.writeFileSync(path.join(engine.root, 'src/policy.cjs'), 'tracked but sparse');
+    const current = engine.commit('current engine');
+    git(engine.root, ['sparse-checkout', 'set', '--no-cone', '/*', '!/src/policy.cjs']);
+    assert.ok(!fs.existsSync(path.join(engine.root, 'src/policy.cjs')), 'the sparse checkout left the tracked file out');
+    assert.ok(git(engine.root, ['ls-tree', current, '--', 'src/policy.cjs']).includes('src/policy.cjs'), 'the commit still tracks it');
+    assert.equal(git(engine.root, ['status', '--porcelain', '--untracked-files=all']).trim(), '');
+    pinWorkflow(f);
+    assert.throws(() => collectLocal({directory: f.directory, base: f.base, request: 'Pin the resolver.', technical: {fixture_only: true}, reviewerSha: current, engineRoot: engine.root}),
+      error => error.code !== 'ENGINE_PATH_ABSENT' && /Engine file src\/policy\.cjs is in .* but missing from the checkout/.test(error.message));
+  } finally { fs.rmSync(engine.root, {recursive: true, force: true}); }
+}));
