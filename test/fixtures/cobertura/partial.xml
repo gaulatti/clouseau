@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<coverage line-rate="0.5" branch-rate="0.5" version="1.9" timestamp="0" lines-covered="2" lines-valid="4" branches-covered="1" branches-valid="2">
+  <sources><source>src</source></sources>
+  <packages><package name="Fixture" line-rate="0.5" branch-rate="0.5" complexity="2"><classes>
+    <class name="Fixture.Decision" filename="App/Decision.cs" line-rate="0.5" branch-rate="0.5" complexity="2"><methods /><lines>
+      <line number="4" hits="1" branch="True" condition-coverage="50% (1/2)"><conditions><condition number="0" type="jump" coverage="50%" /></conditions></line>
+      <line number="5" hits="0" branch="False" />
+    </lines></class>
+    <class name="Fixture.Helper" filename="App/Helper.cs" line-rate="0" branch-rate="1" complexity="1"><methods /><lines><line number="2" hits="0" branch="False" /></lines></class>
+    <class name="Fixture.Kept" filename="bin/Kept.cs" line-rate="1" branch-rate="1" complexity="1"><methods /><lines><line number="2" hits="1" branch="False" /></lines></class>
+  </classes></package></packages>
+</coverage>

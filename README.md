@@ -135,6 +135,10 @@ and declare `source_suffixes: [".swift"]` on an `lcov` part. The toolchain recor
 pure Swift part fails the exact gate with `No branches measured`; see the [Swift coverage
 recipe](docs/swift-coverage.md).
 
+For .NET, declare `format: "cobertura"` on a version 2 part to measure Coverlet XML
+against the C# source inventory, including branch outcomes. See the [.NET coverage
+contract](docs/dotnet-coverage.md) for generation, limits and fixture provenance.
+
 Monorepos may use the accepted-base version 2 local recipe with separate native
 Istanbul, coverage.py and Go parts. `operation: coverage` accepts that recipe through
 `coverage-config` and uses the shared per-part and aggregate measurement rules.

@@ -8,6 +8,7 @@ const coveragepy = require('./coverage-coveragepy.cjs');
 const go = require('./coverage-go.cjs');
 const gooutcomes = require('./coverage-gooutcomes.cjs');
 const lcov = require('./coverage-lcov.cjs');
+const cobertura = require('./coverage-cobertura.cjs');
 const changed = require('./coverage-changed.cjs');
 const declared = require('./coverage-declared.cjs');
 const {V2_LOCAL_KEYS} = require('./coverage-plan.cjs');
@@ -42,19 +43,21 @@ function llvmCounters(report, sourceDirectory, cwd) {
   return counts;
 }
 
-// Go cover profiles and LCOV are text; every other native report is JSON.
-const readReport = (format, filename) => format === 'go' || format === 'lcov' ? fs.readFileSync(filename, 'utf8') : loadReport(filename);
+// Go cover profiles, LCOV and Cobertura XML are text; other native reports are JSON.
+const readReport = (format, filename) => format === 'cobertura' ? cobertura.readReport(filename) :
+  format === 'go' || format === 'lcov' ? fs.readFileSync(filename, 'utf8') : loadReport(filename);
 
 // `detail`, when given, receives per-file line and branch measurements for changed-line gating. `options` is only for
-// lcov: `suffixes` declares the source inventory (default JS/TS) and `notes` collects plain-language measurement notes.
+// lcov and cobertura: `suffixes` declares the source inventory; `notes` collects measurement notes.
 function counters(report, sourceDirectory, format, cwd, detail, options = {}) {
-  if (options.suffixes !== undefined && format !== 'lcov') fail('Source suffixes can be declared only for the lcov format');
+  if (options.suffixes !== undefined && format !== 'lcov' && format !== 'cobertura') fail('Source suffixes can be declared only for the lcov format or cobertura format');
   if (format === 'istanbul') return istanbul.counters(report, sourceDirectory, cwd, detail);
   if (format === 'coveragepy') return coveragepy.counters(report, sourceDirectory, cwd, detail);
   if (format === 'go') return go.counters(report, sourceDirectory, cwd, detail);
   if (format === 'gooutcomes') return gooutcomes.counters(report, sourceDirectory, cwd, detail);
   if (format === 'lcov') return lcov.counters(report, sourceDirectory, cwd, detail, options);
-  if (format !== 'llvm') fail('Unknown coverage format; use llvm, istanbul, coveragepy, lcov, go or gooutcomes');
+  if (format === 'cobertura') return cobertura.counters(report, sourceDirectory, cwd, detail, options);
+  if (format !== 'llvm') fail('Unknown coverage format; use llvm, istanbul, coveragepy, lcov, go, gooutcomes or cobertura');
   if (detail) fail('Changed-line coverage needs per-line measurements; the llvm summary format does not provide them');
   return llvmCounters(report, sourceDirectory, cwd);
 }
@@ -97,7 +100,7 @@ function measurePlan(parts, directory, detail, notes) {
   const roots = [];
   const plan = [];
   for (const part of parts) {
-    if (!validPartShape(part) || !['istanbul', 'coveragepy', 'go', 'gooutcomes', 'lcov'].includes(part.format)) {
+    if (!validPartShape(part) || !['istanbul', 'coveragepy', 'go', 'gooutcomes', 'lcov', 'cobertura'].includes(part.format)) {
       fail('Each coverage part requires a supported native format, report and source_directory');
     }
     packageDirectory(part);
@@ -214,7 +217,7 @@ const printChanged = (stdout, counts, notes = []) => {
   notes.forEach(note => stdout(`note: ${note}\n`));
 };
 
-// `--source-suffixes=.swift,.rs` declares the lcov source inventory of a single-report command; the same rules as the
+// `--source-suffixes=.swift,.rs` declares the lcov or cobertura source inventory of a single-report command; the same rules as the
 // recipe's `source_suffixes`. Returns the arguments without it and the validated list (undefined when absent).
 function takeSuffixes(argv) {
   const flags = argv.filter(arg => arg.startsWith('--source-suffixes='));
@@ -263,7 +266,7 @@ function main(argv, {cwd, stdout, stderr}) {
       notes.forEach(note => stdout(`note: ${note}\n`));
       if (format === 'go') stdout('note: go lines are statements and go branches are basic blocks\n');
       enforce(counts);
-    } else fail('Usage: check REPORT SOURCE_DIRECTORY [llvm|istanbul|coveragepy|lcov|go|gooutcomes] [--source-suffixes=.ext,...] | plan ACCEPTED_CONFIG [APPLICATION_DIRECTORY] | mode CLOUSEAU_CONFIG | totals REPORT SOURCE_DIRECTORY FORMAT | totals-plan ACCEPTED_CONFIG [APPLICATION_DIRECTORY] | changed-check REPORT SOURCE_DIRECTORY FORMAT BASE_REF BASELINE | changed-plan ACCEPTED_CONFIG APPLICATION_DIRECTORY BASE_REF BASELINE | declared-check REPORT SOURCE_DIRECTORY FORMAT BASE_REF | declared-plan ACCEPTED_CONFIG APPLICATION_DIRECTORY BASE_REF');
+    } else fail('Usage: check REPORT SOURCE_DIRECTORY [llvm|istanbul|coveragepy|lcov|go|gooutcomes|cobertura] [--source-suffixes=.ext,...] | plan ACCEPTED_CONFIG [APPLICATION_DIRECTORY] | mode CLOUSEAU_CONFIG | totals REPORT SOURCE_DIRECTORY FORMAT | totals-plan ACCEPTED_CONFIG [APPLICATION_DIRECTORY] | changed-check REPORT SOURCE_DIRECTORY FORMAT BASE_REF BASELINE | changed-plan ACCEPTED_CONFIG APPLICATION_DIRECTORY BASE_REF BASELINE | declared-check REPORT SOURCE_DIRECTORY FORMAT BASE_REF | declared-plan ACCEPTED_CONFIG APPLICATION_DIRECTORY BASE_REF');
     return 0;
   } catch (error) {
     stderr(`Coverage gate failed: ${error.message}\n`);

@@ -66,8 +66,8 @@ function packageDirectory(part) {
   return directory;
 }
 
-// The source suffixes an lcov part may declare: one to eight distinct lowercase suffixes such as ".swift". Returns the
-// validated array or throws. With no declaration the inventory stays the JS/TS list (applied by the source scope).
+// The source suffixes an lcov or cobertura part may declare: one to eight distinct lowercase suffixes such as ".swift". Returns the
+// validated array or throws. Adapters supply their default inventory: JS/TS for lcov, .cs for cobertura.
 const SUFFIX = /^\.[a-z0-9]{1,8}$/;
 function validateSourceSuffixes(value) {
   if (!Array.isArray(value) || !value.length || value.length > 8 || value.some(item => typeof item !== 'string' || !SUFFIX.test(item)) ||
@@ -78,7 +78,7 @@ function validateSourceSuffixes(value) {
 }
 
 // A v2 part has exactly these fields; package_directory and source_suffixes are the optional ones. source_suffixes is
-// meaningful only for the lcov format, whose report names files of any language; every other adapter owns its inventory.
+// meaningful only for lcov and cobertura, whose reports name files of a declared language.
 function validPartShape(part) {
   if (!isObject(part)) return false;
   const keys = Object.keys(part);
@@ -86,7 +86,7 @@ function validPartShape(part) {
   if (!PART_KEYS.split(',').every(key => keys.includes(key)) || keys.some(key => !PART_KEYS.split(',').includes(key) && !optional.includes(key))) return false;
   if (!Object.hasOwn(part, 'source_suffixes')) return true;
   try {validateSourceSuffixes(part.source_suffixes);} catch {return false;}
-  return part.format === 'lcov';
+  return part.format === 'lcov' || part.format === 'cobertura';
 }
 
 

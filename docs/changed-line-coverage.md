@@ -75,6 +75,9 @@ quote (control characters, quotes) fail closed.
 Ignore directives, missing sources, duplicate or inconsistent reports are
 rejected exactly as in the exact gate, because the same adapters measure first.
 
+For [`cobertura`](dotnet-coverage.md), lines use distinct class-level line numbers and
+branch outcomes use the same decision line (`from` and `to` both name that line).
+
 ## Swift, Rust and other lcov languages
 
 An `lcov` part reads any language's lcov report once the recipe declares which
@@ -86,7 +89,7 @@ source files make up the application. The optional part field is
 ```
 
 * A non-empty list of one to eight distinct strings, each matching `^\.[a-z0-9]{1,8}$`
-  (for example `".swift"`, `".rs"`); anything else, and the field on a format other than `lcov`, is
+  (for example `".swift"`, `".rs"`); anything else, and the field on a format other than `lcov` or `cobertura`, is
   rejected before any report is read. Absent, the inventory is the JS/TS list, exactly as before.
 * The single-report commands (`check`, `totals`, `changed-check`, `declared-check`) take the same list as
   `--source-suffixes=.swift,.rs`; the plan commands read it from the recipe and reject the flag.
