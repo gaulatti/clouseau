@@ -16,6 +16,7 @@ const {reconcile} = require('./acceptance-ledger.cjs');
 const {refresh, safePath, UNBOUNDED} = require('./acceptance-sources.cjs');
 const chunkedWiring = require('./chunked-wiring.cjs');
 const {coverageParts, DEFAULT_TIMEOUT_SECONDS} = require('./coverage-plan.cjs');
+const {supervised} = require('./verification-supervisor.cjs');
 const {AGENTS, AwaitingAgent, SESSION_RULE, suggestSession, createExchange, respond} = require('./local-agent.cjs');
 const gate = require('./coverage-gate.cjs');
 const {defaultLog, failureReason} = require('./verification-log.cjs');
@@ -83,13 +84,14 @@ function executeVerification({directory, config, additional = [], run = cp.spawn
   const execute = (argv, seconds = DEFAULT_TIMEOUT_SECONDS) => {
     let result;
     log?.start(argv);
-    // The command leads its own process group, so a timeout can end everything it started, not only the command itself.
-    try {result = run(argv[0], argv.slice(1), {cwd: directory, encoding: 'utf8', timeout: seconds * 1000, killSignal: 'SIGKILL', detached: true, maxBuffer: 3000000, env}) || {status: null, error: new Error('Verification process returned no result')};}
-    catch (error) {result = {status: null, error};}
+    // The real runner starts the command as the leader of its own process group, so a timeout can end everything it started
+    // (verification-supervisor.cjs). An injected runner is given the command itself and the time limit.
+    const settings = {cwd: directory, encoding: 'utf8', maxBuffer: 3000000, env};
+    try {
+      result = (run === cp.spawnSync ? supervised(run, argv, seconds, settings) :
+        run(argv[0], argv.slice(1), {...settings, timeout: seconds * 1000})) || {status: null, error: new Error('Verification process returned no result')};
+    } catch (error) {result = {status: null, error};}
     const timedOut = result.error?.code === 'ETIMEDOUT';
-    if (timedOut && result.pid > 1) {
-      try {process.kill(-result.pid, 'SIGKILL');} catch {/* the group is already gone */}
-    }
     log?.end(argv, result);
     const stdout = result.stdout || ''; const stderr = result.stderr || '';
     // Signing material must never become model evidence, including on failure.

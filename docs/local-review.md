@@ -216,8 +216,10 @@ A command without an entry keeps 300 seconds, as do additional checks. The file 
 above 3600, a value that is not a whole number, or an index that is not a verification command refuses the review before
 any command runs. The declaration is part of the recipe the receipt binds.
 
-Every command leads its own process group. When a command times out, the review kills that whole group, so the test
-processes it started do not keep running and loading the machine. The refusal names the command, the limit and the
+Every command runs under a small supervisor (`src/verification-supervisor.cjs`) that makes it the leader of its own
+process group and forwards `SIGINT`, `SIGTERM` and `SIGHUP` to that group, so cancelling the review still ends the command.
+When a command times out, the supervisor kills the whole group, so the test processes it started do not keep running and
+loading the machine. The refusal names the command, the limit and the
 remedy: `<command> timed out after 300 s; raise timeout_seconds in the recipe or run on a quieter machine`. A command
 that ends on its own is not followed up: only a timeout kills the group.
 
