@@ -108,7 +108,7 @@ refresh and installation), `coverageParts` (strict in CI's attestation, lenient 
 reader, which `plan`, `totals-plan`, `changed-plan` and `declared-plan` use on the base branch's file in consumer CI.
 Misspelled or additional policy fields fail before local command execution and at the CI data entrypoint (the gate says
 `Unknown version 2 coverage recipe field`). Each coverage part likewise accepts only its three
-documented fields, plus the optional `package_directory` that only [declared coverage](declared-coverage.md#monorepos-one-declaration-per-part) reads and, for `lcov` parts only, the optional `source_suffixes` list. Version 1 keeps its existing compatibility behavior.
+documented fields, plus the optional `package_directory` that only [declared coverage](declared-coverage.md#monorepos-one-declaration-per-part) reads and, for `lcov` and `cobertura` parts, the optional `source_suffixes` list. Version 1 keeps its existing compatibility behavior.
 
 Adapt commands to the repository's real test suite. The runner passes argument
 arrays directly, runs every command, and checks each untouched native report.
@@ -139,7 +139,7 @@ Python test/dependency conventions. Those non-application entries may appear in
 a native report but cannot contribute passing counters.
 
 Version 2 supports native measurement through the complete-inventory `istanbul`,
-`coveragepy`, `go` and `lcov` adapters. Version 1's single-report interface, including LLVM,
+`coveragepy`, `go`, `gooutcomes`, `lcov` and [`cobertura`](dotnet-coverage.md) adapters. Version 1's single-report interface, including LLVM,
 remains supported. Unsupported native formats are reported as unavailable local
 coverage; they do not suppress AI review or acquire invented counters. CI still
 rejects unsupported formats. LLVM multi-root plans require a complete

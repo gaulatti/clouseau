@@ -8,7 +8,7 @@ enforce **that** instead:
 > client repository's `package.json` **at the accepted base revision**.
 
 Clouseau still measures coverage itself through its native adapters (`istanbul`,
-`lcov`, `coveragepy`, `go`, `llvm`); only the pass line comes from the declaration.
+`lcov`, `coveragepy`, `go`, `gooutcomes`, `cobertura`, `llvm`); only the pass line comes from the declaration.
 Nothing changes for a repository that does not opt in: with `coverage.mode`
 unset (or `exact`) the gate, its output and the assessment and approval wording
 are the same as before.
@@ -47,7 +47,7 @@ Either is parsed strictly, from the base revision
   threshold `n/d` written as a decimal (`87.5` is `875/10`). A metric with a zero
   total (no branches) passes. The shown percent is floored to two decimals.
 * `per-file: true` checks every file against the minimum. It needs per-file
-  counts, so it is available for `istanbul`, `lcov`, `coveragepy` and `gooutcomes` reports only.
+  counts, so it is available for `istanbul`, `lcov`, `coveragepy`, `gooutcomes` and `cobertura` reports only.
 * Jest path and glob entries are not read; they fail closed.
 * The same value declared by two tools is fine; different values conflict.
 * Vitest cannot declare thresholds in `package.json`; a project that uses it and

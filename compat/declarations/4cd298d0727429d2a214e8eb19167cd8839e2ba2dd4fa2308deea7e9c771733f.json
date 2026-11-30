@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "decision": "compatible",
+  "changes": [
+    {
+      "path": "action.yml",
+      "mode": 0,
+      "sha256": "954ce4ea7439d4d7a72125a928d9c143d72d53faebc1c673504cb1928c5908fd"
+    },
+    {
+      "path": "src/coverage-cobertura.cjs",
+      "mode": 0,
+      "sha256": "f9e882d42cde58cf21dd58662e97758d3b66e52e9277dfc463a5933b97deb148"
+    },
+    {
+      "path": "src/coverage-declared.cjs",
+      "mode": 0,
+      "sha256": "04a86d30ca06d06710520c7fa741dbbeb51af558cf516946aa6cc52c396b5d67"
+    },
+    {
+      "path": "src/coverage-gate.cjs",
+      "mode": 0,
+      "sha256": "f315b560ce90c6bfdebc84e58285f7b50589d521e7719ea9b56891e1707f1de3"
+    },
+    {
+      "path": "src/coverage-plan.cjs",
+      "mode": 0,
+      "sha256": "31e59d54fdb7d0b4e4d24417a9826090ed1ec27658c6a0b7dc6409cdb159ad4d"
+    },
+    {
+      "path": "src/coverage-scope.cjs",
+      "mode": 0,
+      "sha256": "065488a007f4c41e23b03532f208649afd2cd9c88d7534f5000cf92c07e4c61e"
+    },
+    {
+      "path": "src/coverage-util.cjs",
+      "mode": 0,
+      "sha256": "9688ccbdfe723ab0d2122304d6c92be981dcae2cbc3c92be278b9d0eb63a43c4"
+    }
+  ]
+}
