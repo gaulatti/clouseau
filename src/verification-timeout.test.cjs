@@ -9,6 +9,7 @@ const {executeVerification} = require('./local-cli.cjs');
 const {readLocalConfig} = require('./local-git.cjs');
 const {coverageParts, MAX_TIMEOUT_SECONDS} = require('./coverage-plan.cjs');
 const attestation = require('./verification-attestation.cjs');
+const {signalGroup} = require('./verification-supervisor.cjs');
 
 const recipe = {version: 1, base_branch: 'main', readme: 'README.md', repository_policy: 'AGENTS.md', verification: [['a'], ['b']],
   coverage: {format: 'lcov', report: 'lcov.info', source_directory: 'src'}};
@@ -81,4 +82,12 @@ test('the refusal names the timeout and its value and no longer says to install 
   assert.throws(() => attestation.evaluate({directory: '/x', config: recipe, ciConfig: {}, baseSha: 'a'.repeat(40), verify: () => {}, work: '/x', technical}),
     error => /bash scripts\/verify-coverage timed out after 300 s; raise timeout_seconds in the recipe or run on a quieter machine/.test(error.message) &&
       !/install the tool/.test(error.message) && /no receipt is signed/.test(error.message));
+});
+
+test('a signal goes to the process group, and a group that is already gone is not an error', () => {
+  const sent = [];
+  signalGroup(4321, 'SIGTERM', (pid, signal) => sent.push([pid, signal]));
+  assert.deepEqual(sent, [[-4321, 'SIGTERM']]);
+  const gone = () => {throw Object.assign(new Error('kill ESRCH'), {code: 'ESRCH'});};
+  assert.doesNotThrow(() => signalGroup(4321, 'SIGKILL', gone));
 });

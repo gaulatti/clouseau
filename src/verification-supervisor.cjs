@@ -12,10 +12,15 @@ const cp = require('node:child_process');
 const FORWARDED = ['SIGINT', 'SIGTERM', 'SIGHUP'];
 const REPORT = 3;
 
+// Sends `signal` to the whole process group led by `pid`; a group that has already exited has nothing left to signal.
+function signalGroup(pid, signal, kill = process.kill) {
+  try {kill(-pid, signal);} catch {/* the group is already gone */}
+}
+
 function supervise([seconds, program, ...args]) {
   const report = error => fs.writeSync(REPORT, JSON.stringify({code: error.code, message: error.message}));
   const child = cp.spawn(program, args, {detached: true, stdio: 'inherit'});
-  const end = signal => {try {process.kill(-child.pid, signal);} catch {/* the group is already gone */}};
+  const end = signal => signalGroup(child.pid, signal);
   for (const signal of FORWARDED) process.on(signal, () => end(signal));
   const timer = setTimeout(() => {
     report(Object.assign(new Error(`timed out after ${seconds} s`), {code: 'ETIMEDOUT'}));
@@ -45,4 +50,4 @@ function supervised(run, argv, seconds, settings) {
 
 if (require.main === module) supervise(process.argv.slice(2));
 
-module.exports = {supervised};
+module.exports = {supervised, signalGroup};
