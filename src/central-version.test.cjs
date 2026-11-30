@@ -245,11 +245,31 @@ test('immutable historical engine evidence is text, never an executed or selecte
     assert.throws(() => readEngineEvidence('.clouseau-ci/package.json', current, root),
       error => error.code === 'ENGINE_PATH_ABSENT' && /does not exist at/.test(error.message));
     assert.throws(() => readEngineEvidence(`.clouseau-ci/scripts@${old}`, current, root), /must be a file/);
-    // A missing file is absent only from the expected checkout: a missing root or one at another revision fails closed, never as absence.
+    // Absence is decided by the frozen commit, never by the working tree: a missing root, a Git-free copy or a checkout at
+    // another revision cannot establish it, and a committed file missing from a clean sparse checkout is not absent.
     assert.throws(() => readEngineEvidence('.clouseau-ci/package.json', current, path.join(root, 'no-such-checkout')),
-      error => error.code !== 'ENGINE_PATH_ABSENT' && /checkout .* does not exist/.test(error.message));
+      error => error.code !== 'ENGINE_PATH_ABSENT' && /no Git metadata, so the absence .* cannot be established/.test(error.message));
+    const copy = fs.mkdtempSync(path.join(os.tmpdir(), 'engine-copy-'));
+    try {
+      fs.cpSync(path.join(root, 'scripts'), path.join(copy, 'scripts'), {recursive: true});
+      assert.equal(readEngineEvidence('.clouseau-ci/scripts/bootstrap.cjs', current, copy), 'current source');
+      for (const missing of ['.clouseau-ci/package.json', '.clouseau-ci/added-later.cjs']) {
+        assert.throws(() => readEngineEvidence(missing, current, copy),
+          error => error.code !== 'ENGINE_PATH_ABSENT' && /no Git metadata/.test(error.message));
+      }
+    } finally {fs.rmSync(copy, {recursive: true, force: true});}
     assert.throws(() => readEngineEvidence('.clouseau-ci/package.json', old, root),
       error => error.code !== 'ENGINE_PATH_ABSENT' && /Checked-out source differs/.test(error.message));
+    git(['sparse-checkout', 'set', '--no-cone', '/package.json']);
+    try {
+      assert.equal(fs.existsSync(path.join(root, 'scripts/bootstrap.cjs')), false);
+      assert.equal(git(['status', '--porcelain', '--untracked-files=all']), '');
+      assert.throws(() => readEngineEvidence('.clouseau-ci/scripts/bootstrap.cjs', current, root),
+        error => error.code !== 'ENGINE_PATH_ABSENT' && /is in .* but missing from the checkout/.test(error.message));
+      assert.throws(() => readEngineEvidence('.clouseau-ci/package.json', current, root),
+        error => error.code === 'ENGINE_PATH_ABSENT' && /does not exist at/.test(error.message));
+    } finally {git(['sparse-checkout', 'disable']);}
+    assert.equal(readEngineEvidence('.clouseau-ci/scripts/bootstrap.cjs', current, root), 'current source');
     fs.writeFileSync(path.join(root, 'added-later.cjs'), 'new file'); git(['add', '.']);
     git(['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'later file']);
     assert.throws(() => readEngineEvidence(`.clouseau-ci/added-later.cjs@${old}`, git(['rev-parse', 'HEAD']), root),

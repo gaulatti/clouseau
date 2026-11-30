@@ -91,6 +91,17 @@ function engineEvidence(filename, reviewerSha) {
   return {relative, ref};
 }
 
+const engineAbsent = (relative, ref) => Object.assign(new Error(`Engine file ${relative} does not exist at ${ref}`), {code: 'ENGINE_PATH_ABSENT'});
+
+// The object type of `relative` in commit `ref`, or null when the commit does not contain that path.
+function committedKind(root, ref, relative) {
+  try {return cp.execFileSync('git', ['-C', root, 'cat-file', '-t', `${ref}:${relative}`], {encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']}).trim();}
+  catch (error) {
+    if (/exists on disk, but not in|does not exist in|Not a valid object name/.test(String(error.stderr || error.message))) return null;
+    throw error;
+  }
+}
+
 function readEngineEvidence(filename, reviewerSha, root = path.join(__dirname, '..')) {
   const {relative, ref} = engineEvidence(filename, reviewerSha);
   let bytes;
@@ -98,22 +109,19 @@ function readEngineEvidence(filename, reviewerSha, root = path.join(__dirname, '
     try {bytes = fs.readFileSync(path.join(root, relative));}
     catch (error) {
       if (error.code !== 'ENOENT') throw error;
-      // Absence is an answer only from a checkout that exists and is the frozen revision; a missing or different root fails closed.
-      if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) throw new Error(`Engine checkout ${root} does not exist, so ${relative} cannot be read at ${ref}`);
+      // The working tree is not the revision (a clean sparse checkout omits tracked files), so absence is answered only from
+      // the frozen commit, through the checkout's own Git metadata at the verified revision. Without that metadata absence
+      // cannot be established, and a path the commit has but the checkout lacks is unreadable: both fail closed.
+      if (!fs.existsSync(path.join(root, '.git'))) throw new Error(`Engine checkout ${root} has no Git metadata, so the absence of ${relative} at ${ref} cannot be established`);
       verifyRevision(ref, root);
-      throw Object.assign(new Error(`Engine file ${relative} does not exist at ${ref}`), {code: 'ENGINE_PATH_ABSENT'});
+      if (committedKind(root, ref, relative)) throw new Error(`Engine file ${relative} is in ${ref} but missing from the checkout ${root}`);
+      throw engineAbsent(relative, ref);
     }
   } else {
     try {cp.execFileSync('git', ['-C', root, 'cat-file', '-e', `${ref}^{commit}`], {stdio: 'ignore'});}
     catch {cp.execFileSync('git', ['-C', root, 'fetch', '--quiet', '--no-write-fetch-head', '--no-tags', '--depth=1', `https://github.com/${SOURCE.repository}.git`, ref], {stdio: 'pipe', timeout: 30000});}
-    let kind;
-    try {kind = cp.execFileSync('git', ['-C', root, 'cat-file', '-t', `${ref}:${relative}`], {encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']}).trim();}
-    catch (error) {
-      if (/exists on disk, but not in|does not exist in|Not a valid object name/.test(String(error.stderr || error.message))) {
-        throw Object.assign(new Error(`Engine file ${relative} does not exist at ${ref}`), {code: 'ENGINE_PATH_ABSENT'});
-      }
-      throw error;
-    }
+    const kind = committedKind(root, ref, relative);
+    if (!kind) throw engineAbsent(relative, ref);
     if (kind !== 'blob') throw new Error('Engine evidence must be a file');
     bytes = cp.execFileSync('git', ['-C', root, 'show', `${ref}:${relative}`], {maxBuffer: 300000});
   }

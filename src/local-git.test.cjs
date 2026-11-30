@@ -106,6 +106,7 @@ test('a requested engine file the checkout lacks is an omitted source only from 
   const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'engine-absent-'));
   try {
     fs.writeFileSync(path.join(root, 'present.cjs'), 'present');
+    fs.mkdirSync(path.join(root, 'sparse')); fs.writeFileSync(path.join(root, 'sparse/tracked.cjs'), 'tracked');
     git(root, ['init', '-q']); git(root, ['add', '.']);
     git(root, ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'engine']);
     const current = git(root, ['rev-parse', 'HEAD']).trim();
@@ -114,9 +115,15 @@ test('a requested engine file the checkout lacks is an omitted source only from 
     const collected = collect(current, root);
     await collected.addSources(['.clouseau-ci/package.json']);
     assert.deepEqual(collected.snapshot.omitted_sources, [{path: '.clouseau-ci/package.json', reason: 'not found at the engine revision'}]);
-    // Without the expected checkout, ENOENT is not evidence of absence: a missing root or a different revision fails closed.
-    await assert.rejects(collect(current, path.join(root, 'no-such-checkout')).addSources(['.clouseau-ci/package.json']), /checkout .* does not exist/);
+    // ENOENT is not evidence of absence: a root without Git metadata or at a different revision fails closed.
+    await assert.rejects(collect(current, path.join(root, 'no-such-checkout')).addSources(['.clouseau-ci/package.json']), /no Git metadata/);
     await assert.rejects(collect('e'.repeat(40), root).addSources(['.clouseau-ci/package.json']), /Checked-out source differs/);
+    // A file the commit tracks but a clean sparse checkout left out is unreadable, never recorded as absent.
+    git(root, ['sparse-checkout', 'set', '--no-cone', '/present.cjs']);
+    const sparse = collect(current, root);
+    await assert.rejects(sparse.addSources(['.clouseau-ci/sparse/tracked.cjs']), /is in .* but missing from the checkout/);
+    assert.equal(sparse.snapshot.omitted_sources, undefined);
+    git(root, ['sparse-checkout', 'disable']);
     // Any other read error still fails the review closed.
     const read = fs.readFileSync;
     t.mock.method(fs, 'readFileSync', (filename, ...args) => {

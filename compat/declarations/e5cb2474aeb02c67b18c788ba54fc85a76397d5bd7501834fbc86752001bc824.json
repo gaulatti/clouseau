@@ -1,11 +1,11 @@
 {
   "version": 1,
-  "decision": "compatible",
+  "decision": "incompatible",
   "changes": [
     {
       "path": "src/central-version.cjs",
       "mode": 0,
-      "sha256": "1b9a10ad73ac06150d987f32427fdd6fc4cc42d99c496f5fdcad612a7ab8240e"
+      "sha256": "40f9a697f3e0542b074327ccafa5b28cc3c43a9cbd80166017c607e564c129a3"
     },
     {
       "path": "src/local-git.cjs",
