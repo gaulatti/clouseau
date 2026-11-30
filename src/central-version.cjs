@@ -97,8 +97,11 @@ function readEngineEvidence(filename, reviewerSha, root = path.join(__dirname, '
   if (ref === reviewerSha) {
     try {bytes = fs.readFileSync(path.join(root, relative));}
     catch (error) {
-      if (error.code === 'ENOENT') throw Object.assign(new Error(`Engine file ${relative} does not exist at ${ref}`), {code: 'ENGINE_PATH_ABSENT'});
-      throw error;
+      if (error.code !== 'ENOENT') throw error;
+      // Absence is an answer only from a checkout that exists and is the frozen revision; a missing or different root fails closed.
+      if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) throw new Error(`Engine checkout ${root} does not exist, so ${relative} cannot be read at ${ref}`);
+      verifyRevision(ref, root);
+      throw Object.assign(new Error(`Engine file ${relative} does not exist at ${ref}`), {code: 'ENGINE_PATH_ABSENT'});
     }
   } else {
     try {cp.execFileSync('git', ['-C', root, 'cat-file', '-e', `${ref}^{commit}`], {stdio: 'ignore'});}

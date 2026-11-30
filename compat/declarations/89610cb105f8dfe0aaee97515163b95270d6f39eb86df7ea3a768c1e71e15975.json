@@ -5,7 +5,7 @@
     {
       "path": "src/central-version.cjs",
       "mode": 0,
-      "sha256": "64b23d7b1a3373e74008285b8c4e32efab127d26737438add3f01f36fe386650"
+      "sha256": "1b9a10ad73ac06150d987f32427fdd6fc4cc42d99c496f5fdcad612a7ab8240e"
     },
     {
       "path": "src/local-git.cjs",

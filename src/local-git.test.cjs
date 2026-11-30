@@ -92,24 +92,40 @@ test('local evidence can inspect the frozen public engine without a consumer CI 
   assert.equal(source.authority, 'untrusted'); assert.equal(source.kind, 'source');
   assert.equal(source.content, fs.readFileSync(path.join(__dirname, 'config.cjs'), 'utf8'));
   assert.equal(source.ref, 'e'.repeat(40));
-  // A requested engine file the revision never had (the engine has no root package.json) is an omitted source, not a failed review.
-  await collected.addSources(['.clouseau-ci/package.json']);
-  assert.deepEqual(collected.snapshot.omitted_sources, [{path: '.clouseau-ci/package.json', reason: 'not found at the engine revision'}]);
   const missing = collectLocal({directory: f.directory, base: f.base, request: 'Inspect.', technical: {}});
   await assert.rejects(missing.addSources(['.clouseau-ci/src/config.cjs']), /Frozen reviewer identity/);
   const read = fs.readFileSync;
-  // Only absence is an answer: any other engine read error still fails the review closed.
-  t.mock.method(fs, 'readFileSync', (filename, ...args) => {
-    if (filename === path.join(__dirname, '..', 'package.json')) throw Object.assign(new Error('EACCES: permission denied'), {code: 'EACCES'});
-    return read(filename, ...args);
-  });
-  await assert.rejects(collected.addSources(['.clouseau-ci/package.json']), /EACCES/);
-  t.mock.restoreAll();
   for (const content of ['binary\0source', 'x'.repeat(300001)]) {
     t.mock.method(fs, 'readFileSync', (filename, ...args) => filename === path.join(__dirname, 'config.cjs') ? Buffer.from(content) : read(filename, ...args));
     await assert.rejects(collected.addSources(['.clouseau-ci/src/config.cjs']), /Binary or oversized engine/);
     t.mock.restoreAll();
   }
+}));
+
+test('a requested engine file the checkout lacks is an omitted source only from the expected engine checkout', t => repository(async f => {
+  const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'engine-absent-'));
+  try {
+    fs.writeFileSync(path.join(root, 'present.cjs'), 'present');
+    git(root, ['init', '-q']); git(root, ['add', '.']);
+    git(root, ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'engine']);
+    const current = git(root, ['rev-parse', 'HEAD']).trim();
+    const collect = (reviewerSha, engineRoot) => collectLocal({directory: f.directory, base: f.base, request: 'Inspect.', technical: {fixture_only: true}, reviewerSha, engineRoot});
+    // The engine has no root package.json at its own revision: that is an omitted source, not a failed review.
+    const collected = collect(current, root);
+    await collected.addSources(['.clouseau-ci/package.json']);
+    assert.deepEqual(collected.snapshot.omitted_sources, [{path: '.clouseau-ci/package.json', reason: 'not found at the engine revision'}]);
+    // Without the expected checkout, ENOENT is not evidence of absence: a missing root or a different revision fails closed.
+    await assert.rejects(collect(current, path.join(root, 'no-such-checkout')).addSources(['.clouseau-ci/package.json']), /checkout .* does not exist/);
+    await assert.rejects(collect('e'.repeat(40), root).addSources(['.clouseau-ci/package.json']), /Checked-out source differs/);
+    // Any other read error still fails the review closed.
+    const read = fs.readFileSync;
+    t.mock.method(fs, 'readFileSync', (filename, ...args) => {
+      if (filename === path.join(root, 'package.json')) throw Object.assign(new Error('EACCES: permission denied'), {code: 'EACCES'});
+      return read(filename, ...args);
+    });
+    await assert.rejects(collect(current, root).addSources(['.clouseau-ci/package.json']), /EACCES/);
+    t.mock.restoreAll();
+  } finally {fs.rmSync(root, {recursive: true, force: true});}
 }));
 
 test('resolver installation preloads its actual pinned bootstrap and the current engine as separate untrusted source', () => repository(f => {
