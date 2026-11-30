@@ -15,7 +15,7 @@
     {
       "path": "src/local-git.cjs",
       "mode": 0,
-      "sha256": "8661d9b4c442c81ef8cc84653ffe060d8b2c19713745f60fd4addabff1743b61"
+      "sha256": "eda23f4e9d4631340026b5aaccf0a43e0e09c9df2c8341cd1052f1d29522ffbb"
     },
     {
       "path": "src/local-receipt.cjs",
