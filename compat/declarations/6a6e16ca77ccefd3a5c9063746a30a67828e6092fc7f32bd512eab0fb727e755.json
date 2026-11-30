@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "decision": "compatible",
+  "changes": [
+    {
+      "path": "src/local-agent.cjs",
+      "mode": 0,
+      "sha256": "d23f3622a18e48dcb69f8cfa0b0e423d6f82e101d609f37fb22e4ac3070394a1"
+    },
+    {
+      "path": "src/local-cli.cjs",
+      "mode": 0,
+      "sha256": "2294b6019de7e460b1afcede04ee061ed922e85937277860a9c424f1d46f7608"
+    },
+    {
+      "path": "src/local-git.cjs",
+      "mode": 0,
+      "sha256": "8661d9b4c442c81ef8cc84653ffe060d8b2c19713745f60fd4addabff1743b61"
+    },
+    {
+      "path": "src/local-receipt.cjs",
+      "mode": 0,
+      "sha256": "fea3784679f89c7064a1481a18b405cc965afb8f226eed1b36d1cbd8513ef7ba"
+    },
+    {
+      "path": "src/local-review.cjs",
+      "mode": 0,
+      "sha256": "bf7619c68eca991baf175cd8e1cd59ffd2bd8faed3b1ca3f037fc1768d4e45eb"
+    },
+    {
+      "path": "src/receipt-patch.cjs",
+      "mode": 0,
+      "sha256": "9fcfb8eaefb5c910fa839b370f73ca418e30220a9989cccc417a8f9dff75dac6"
+    },
+    {
+      "path": "src/screenshot-evidence.cjs",
+      "mode": 0,
+      "sha256": "8fc9f03bf211dc66a79bcbddde69cf28e530caf00566516c9d08eb13873d16d8"
+    }
+  ]
+}

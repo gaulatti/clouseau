@@ -359,6 +359,7 @@ async function verifySources({github, repo, pr, snapshot, config, files, reviewe
       source.ref === (installation ? pr.head.sha : revisions.base) && source.authority === 'trusted' && source.kind === 'contract'),
     'protected purpose evidence omitted', 'source');
   }
+  try {require('./screenshot-evidence.cjs').checkImages(snapshot);} catch (error) {reject(false, error.message, 'source');}
   for (const [id, source] of Object.entries(snapshot.sources)) {
     if (id === 'installation-authorization') {
       reject(installation && source.authority === 'trusted' && source.kind === 'contract' &&
@@ -374,6 +375,23 @@ async function verifySources({github, repo, pr, snapshot, config, files, reviewe
     if (id === 'local-request') {
       reject(source.authority === 'untrusted' && source.kind === 'requirement' &&
         source.ref === digest(source.content), 'local request is not sealed untrusted evidence', 'source');
+      continue;
+    }
+    if (source.kind === 'image') {
+      const images = require('./screenshot-evidence.cjs');
+      reject(safePath(source.path) && [revisions.base, revisions.head].includes(source.ref) && id === `${source.ref}:${source.path}` &&
+        source.authority === 'untrusted', 'invalid screenshot source attribution', 'source');
+      // Images always bind live bytes, including under diff binding where GitHub has no textual patch.
+      const liveRef = source.ref === revisions.head ? pr.head.sha : pr.base.sha;
+      const sourceRepo = source.ref === revisions.head ? {owner: pr.head.repo.owner.login, repo: pr.head.repo.name} : repo;
+      const {data} = await github.rest.repos.getContent({...sourceRepo, path: source.path, ref: liveRef});
+      reject(data.encoding === 'base64' && typeof data.content === 'string' && data.size <= images.MAX_BYTES,
+        'screenshot bytes unavailable', 'source');
+      let expected;
+      try {expected = images.imageSource(source.path, source.ref, Buffer.from(data.content, 'base64'));}
+      catch (error) {reject(false, error.message, 'source');}
+      reject(digest(expected) === digest(source) && data.sha === source.image.blob_sha && data.size === source.image.bytes,
+        'signed screenshot differs from repository bytes', 'source');
       continue;
     }
     if (source.kind === 'lockfile-summary') {

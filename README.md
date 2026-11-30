@@ -539,3 +539,8 @@ a complete live corpus qualification against the same frozen inputs and expected
 outcomes; no provider is switched automatically by these tests. Replay is allowed
 only for unchanged source/policy/routing inputs and is labeled separately from
 new live calls. Qualification fixtures do not establish a genuine PR merge.
+
+Local agent-driven reviews can explicitly opt into [bounded PNG/JPEG screenshot
+evidence](docs/screenshot-evidence.md) with `--screenshots png-jpeg`. Binary
+rejection remains the default; the route preserves immutable bytes and requires
+reviewers to inspect attached frozen images or report missing visual evidence.

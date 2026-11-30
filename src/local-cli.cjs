@@ -33,7 +33,7 @@ function options(argv) {
   const [command, ...args] = argv;
   const parsed = {command};
   const allowed = ['directory', 'base', 'harness', 'agent', 'request-file', 'output', 'identity', 'receipt', 'additional-checks',
-    'agent-request', 'answer', 'session', 'engine', 'pr', 'reuse'];
+    'agent-request', 'answer', 'session', 'engine', 'pr', 'reuse', 'screenshots'];
   for (let i = 0; i < args.length; i += 2) {
     const name = args[i].slice(2);
     if (!args[i].startsWith('--') || !allowed.includes(name) || !args[i + 1] || parsed[name]) {
@@ -183,6 +183,7 @@ async function runReview(args, {ask = askHarness, execute = cp.execFileSync, ver
   const directory = path.resolve(args.directory || process.cwd());
   if (!args['request-file']) throw new Error('An explicit requirement file is required');
   const agent = args.agent;
+  if (args.screenshots !== undefined && (args.screenshots !== 'png-jpeg' || !agent)) throw new Error('--screenshots png-jpeg requires --agent');
   if (agent && args.harness) throw new Error('Choose either --agent (inside an AI harness) or --harness (headless), not both');
   if (agent && !AGENTS.includes(agent)) throw new Error(`Supported agent harnesses: ${AGENTS.join(', ')}`);
   if (args.harness) assertHarness(args.harness);
@@ -205,7 +206,7 @@ async function runReview(args, {ask = askHarness, execute = cp.execFileSync, ver
   const additional = JSON.parse(additionalText);
   if (!Array.isArray(additional) || additional.length > 8) throw new Error('Additional local checks require at most eight argument arrays');
   if (additional.length) readLocalConfig({...config, verification: additional});
-  const requestDigest = additional.length ? digest({request, additional}) : digest(request);
+  const requestDigest = args.screenshots ? digest({request, additional, screenshots: args.screenshots}) : additional.length ? digest({request, additional}) : digest(request);
   let ciConfig = null;
   if (git(directory, ['ls-tree', base, '--', '.github/clouseau.json']).trim()) {
     const parsed = JSON.parse(git(directory, ['show', `${base}:.github/clouseau.json`]));
@@ -237,7 +238,7 @@ async function runReview(args, {ask = askHarness, execute = cp.execFileSync, ver
   const branch = pull ? `pull/${pull.number}` : git(directory, ['rev-parse', '--abbrev-ref', 'HEAD']).trim();
   // An in-flight agent review stays on the engine revision that began it until it completes or --engine latest is given.
   if (args.engine && args.engine !== 'latest') throw new Error('--engine accepts only "latest"');
-  const pinId = pinning.pinKey({repository, head, baseSha, requestDigest, agent: agent || null, ...(pull ? {pr: pull.number} : {})});
+  const pinId = pinning.pinKey({repository, head, baseSha, requestDigest, agent: agent || null, ...(args.screenshots ? {screenshots: args.screenshots} : {}), ...(pull ? {pr: pull.number} : {})});
   if (args.engine === 'latest') pinning.clearPin(state, pinId);
   const pin = pinning.readPin(state, pinId);
   if (pin && pin.reviewer_sha !== reviewer.sha) {
@@ -271,7 +272,7 @@ async function runReview(args, {ask = askHarness, execute = cp.execFileSync, ver
     throw new Error('This revision already has a non-passing local review; repair the implementation or trusted evidence before reassessing');
   }
   let cacheId = digest({repository, head, base: baseSha, reviewerSha, reviewerDigest: reviewer.digest,
-    request, config, ciConfig, harness: agent ? `agent:${agent}` : args.harness || 'codex', priorFindings, ...(additional.length ? {additional} : {}), ...(pull ? {attest: pull} : {})});
+    request, config, ciConfig, ...(args.screenshots ? {screenshots: args.screenshots} : {}), harness: agent ? `agent:${agent}` : args.harness || 'codex', priorFindings, ...(additional.length ? {additional} : {}), ...(pull ? {attest: pull} : {})});
   // The local history of a finished review is its own output, so without the key the same revision keeps the input that
   // produced it. A ledger is not written by this review: a changed ledger is a new input, and an unchanged one the same.
   if (sameRevision && !fromLedger && previous.reviewer_sha === reviewerSha && previous.request_digest === requestDigest) cacheId = previous.cache_id;
@@ -347,12 +348,13 @@ async function runReview(args, {ask = askHarness, execute = cp.execFileSync, ver
   // snapshot is collected and reviewed exactly as before. One that does not (or that the configuration forces) is collected
   // without a size cap and reviewed in bounded units.
   const active = chunkedWiring.settings(ciConfig?.local_review);
-  const collect = unbounded => collectLocal({directory, base, request, technical, ciConfig, reviewerSha, unbounded, title});
+  const collect = unbounded => collectLocal({directory, base, request, technical, ciConfig, reviewerSha, unbounded, title, screenshots: args.screenshots === 'png-jpeg'});
   let collected; let chunking = false;
+  if (args.screenshots && active?.force) throw new Error('Screenshot evidence requires a single bounded review');
   if (active?.force) {collected = collect(true); chunking = true;}
   else {
     try {collected = collect(false);} catch (error) {
-      if (!active) throw error;
+      if (!active || args.screenshots) throw error;
       collected = collect(true); chunking = true;
     }
   }
