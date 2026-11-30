@@ -112,6 +112,19 @@ test('symbolic source files and ignore directives fail closed; an empty inventor
   reject(load(), /No application Cobertura sources/, directory);
 }));
 
+test('C# ExcludeFromCodeCoverage in any spelling is rejected like an ignore directive', () => tree(directory => {
+  const helper = path.join(directory, 'src/App/Helper.cs');
+  const original = fs.readFileSync(helper, 'utf8');
+  for (const marker of ['[ExcludeFromCodeCoverage]', '[ExcludeFromCodeCoverageAttribute]',
+    '[System.Diagnostics.CodeAnalysis.ExcludeFromCodeCoverage(Justification = "x")]',
+    '[assembly: ExcludeFromCodeCoverage]', '[method: ExcludeFromCodeCoverage]']) {
+    fs.writeFileSync(helper, `${marker}\n${original}`);
+    reject(load(), /ignore directives/, directory);
+  }
+  fs.writeFileSync(helper, original);
+  assert.ok(load());
+}));
+
 test('DTD, entities, malformed XML, duplicate attributes and unsupported structures are refused', () => tree(directory => {
   const broken = [
     '<!DOCTYPE coverage SYSTEM "file:///etc/passwd">' + load(), '<!ENTITY x "boom">' + load(),

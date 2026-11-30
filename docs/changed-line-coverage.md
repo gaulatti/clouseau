@@ -90,7 +90,8 @@ source files make up the application. The optional part field is
 
 * A non-empty list of one to eight distinct strings, each matching `^\.[a-z0-9]{1,8}$`
   (for example `".swift"`, `".rs"`); anything else, and the field on a format other than `lcov` or `cobertura`, is
-  rejected before any report is read. Absent, the inventory is the JS/TS list, exactly as before.
+  rejected before any report is read. Absent, the inventory is the JS/TS list, exactly as before; for
+  `format: cobertura` absent means the `.cs` inventory.
 * The single-report commands (`check`, `totals`, `changed-check`, `declared-check`) take the same list as
   `--source-suffixes=.swift,.rs`; the plan commands read it from the recipe and reject the flag.
 * Strictness is unchanged: every file with a declared suffix under the source directory must appear in the
