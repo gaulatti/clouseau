@@ -5,6 +5,16 @@ coding harness. Installation refreshes protected public Clouseau main into one
 shared user cache and registers the skill globally. Application repositories
 contain their purpose and verification recipe, not copies of the review engine.
 
+## Explicit screenshot evidence
+
+Local agent-driven review accepts bounded PNG/JPEG evidence only when the caller
+supplies `--screenshots png-jpeg`. The default still rejects binary evidence.
+See [screenshot evidence](screenshot-evidence.md) for invocation, format and byte
+limits, frozen image attachments, independent verification and rollback. This
+route requires a single bounded snapshot; it does not enable binary collection
+for hosted, headless or chunked reviews. Reviewers must view the attached bytes
+or report missing visual evidence; metadata alone never proves inspection.
+
 ## Separate installations
 
 Run `bash scripts/install-agent` from Clouseau, or use bastille's managed startup
@@ -905,17 +915,22 @@ file, none missing.
 Any disagreement means the receipt does not verify: it is ignored (class `source`)
 and CI reviews the change itself, as described under
 [a receipt that does not verify is ignored](#a-receipt-that-does-not-verify-is-ignored).
-No file name or diff content is forwarded. GitHub supplies no `patch` for very large or binary changes. The
-hosted collector already refuses those (`changed_files_incomplete`), and CI refuses
-the same changes with that cause rather than verifying a receipt with a weaker rule.
+No file name or diff content is forwarded. By default, GitHub's missing `patch`
+for very large or binary changes is refused (`changed_files_incomplete`). The
+explicit [local screenshot route](screenshot-evidence.md) instead binds complete
+bounded image bytes in the signed sources. Independent verification fetches the
+live image blobs, checks their bytes and Git blob IDs, and enforces the image
+limits, including under `binding: "diff"`. The fixed image patch marker cannot
+carry reviewer prose. Hosted collection remains textual; arbitrary binaries
+still fail closed.
 
 GitHub also supplies no `patch` for a change that shows no text: an empty file added or removed (a Python
-`__init__.py`), or a rename of identical content. Both collectors accept that, and only that, when the immutable
+`__init__.py`), or a rename of identical content. For ordinary textual evidence, both collectors accept that, and only that, when the immutable
 sources prove it (the head source of an added file is empty, the base source of a removed file is empty, or the
 two sides of a rename are equal). A signed `git diff` of such a file is a header without a hunk and equals the absent
 hosted patch. An empty source has no line to cite, so the review accounts for it without a citation, a finding is
 anchored in the next changed file that has a line, and any other missing patch still fails closed. A receipt bound
-by `binding: "diff"` never covers a file without a patch, because the live sources that would prove it empty are not read.
+by `binding: "diff"` never uses an absent textual patch to prove a file empty, because those live textual sources are not read. Images and derived lockfile summaries use their separate live-byte recomputation rules.
 
 Only after actual CI tests and exact coverage pass may the controller emit an
 approval assessment. It revalidates the receipt at the write gate and uses the

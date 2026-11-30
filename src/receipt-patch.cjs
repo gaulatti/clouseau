@@ -92,6 +92,10 @@ function signedPatch(snapshot, item) {
 // A lockfile carries no patch in the snapshot: its derived summary replaces the raw text and patch, and
 // verifySources recomputes that summary from GitHub's base and head bytes. Only a known lockfile marked as
 // summarized with exactly the fixed placeholder is exempt, so the exemption cannot carry other text.
+const pictured = (snapshot, item) => item?.image === true && snapshot.screenshot_evidence === 1 &&
+  item.patch === require('./screenshot-evidence.cjs').IMAGE_PATCH &&
+  [item.base_source, item.head_source].some(id => snapshot.sources?.[id]?.kind === 'image');
+
 const summarized = item => item.lockfile === true && isLockfile(item.path) && item.patch === LOCKFILE_PATCH;
 
 // Under the protected `local_review.binding: "diff"` a receipt covers the change, not the trees: the SHA-256 of the
@@ -143,12 +147,16 @@ function verifyPatches({snapshot, files, binding = null}) {
   // Under binding "diff" the live sources are never read, so nothing at the live head proves that a file without a patch
   // still shows no text: an empty file that later gains binary or oversized content would also arrive without one.
   if (files.some(file => (typeof file.patch !== 'string' || !file.patch) &&
-    !(signed.has(file.filename) && summarized(signed.get(file.filename))) && !(binding !== 'diff' && textless(file)))) {
+    !(signed.has(file.filename) && (summarized(signed.get(file.filename)) || pictured(snapshot, signed.get(file.filename)))) && !(binding !== 'diff' && textless(file)))) {
     throw new Error('Changed-file evidence is incomplete');
   }
   for (const file of snapshot.files) if (!files.some(live => live.filename === file.path)) throw new ReceiptPatchMismatch(file.path);
   for (const live of files) {
     const item = signed.get(live.filename);
+    if (item?.image === true) {
+      if (!pictured(snapshot, item) || item.status !== live.status || live.patch) throw new ReceiptPatchMismatch(live.filename);
+      continue;
+    }
     if (item && item.lockfile === true && !summarized(item)) throw new ReceiptPatchMismatch(live.filename);
     if (item && summarized(item)) {
       if (item.status !== live.status) throw new ReceiptPatchMismatch(live.filename);
@@ -167,10 +175,10 @@ function verifyPatches({snapshot, files, binding = null}) {
   // Every live file here has a patch: a patchless one was refused above unless it is a summarized lockfile.
   // The binding itself: one SHA-256 over the signed patches and one over GitHub's, which the per-file comparison above proved equal.
   const previousOf = item => snapshot.sources?.[item.base_source]?.path ?? null;
-  const signedDigest = diffDigest(snapshot.files.map(item => summarized(item) ? entry(item.path, item.status, null, 'lockfile-summary') :
+  const signedDigest = diffDigest(snapshot.files.map(item => pictured(snapshot, item) ? entry(item.path, item.status, previousOf(item), 'screenshot') : summarized(item) ? entry(item.path, item.status, null, 'lockfile-summary') :
     entry(item.path, item.status, previousOf(item), canonicalHunks(hostedForm(signedPatch(snapshot, item),
       {filename: item.path, status: item.status, previous_filename: item.status === 'renamed' ? previousOf(item) : undefined}) ?? '\0'))));
-  const liveDigest = diffDigest(files.map(live => summarized(signed.get(live.filename)) ? entry(live.filename, live.status, null, 'lockfile-summary') :
+  const liveDigest = diffDigest(files.map(live => pictured(snapshot, signed.get(live.filename)) ? entry(live.filename, live.status, live.previous_filename ?? null, 'screenshot') : summarized(signed.get(live.filename)) ? entry(live.filename, live.status, null, 'lockfile-summary') :
     entry(live.filename, live.status, live.previous_filename ?? null, canonicalHunks(live.patch))));
   if (signedDigest !== liveDigest) throw new ReceiptPatchMismatch(snapshot.files[0].path);
   return {signed: signedDigest, live: liveDigest};

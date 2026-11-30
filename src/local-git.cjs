@@ -60,8 +60,10 @@ function githubRepository(directory) {
 //
 // `title` is the claimed title of the change. By default it is the subject of HEAD, which is right for a commit the author wrote
 // and wrong for the merge commit a refresh makes ("Merge origin/main into ..."); a refresh passes the pull request's own title.
-function collectLocal({directory, base, request, technical, ciConfig = null, reviewerSha = null, installation = null, unbounded = false,
+function collectLocal({directory, base, request, technical, ciConfig = null, reviewerSha = null, installation = null, unbounded = false, screenshots = false,
   engineRoot = path.join(__dirname, '..'), title = git(directory, ['log', '-1', '--format=%s']).trim()}) {
+  if (typeof screenshots !== 'boolean') throw new Error('Invalid screenshot opt-in');
+  const images = require('./screenshot-evidence.cjs');
   const read = (...args) => (unbounded ? git(directory, args, undefined, Infinity) : git(directory, args));
   const cap = unbounded ? UNBOUNDED : BUDGET;
   const head = git(directory, ['rev-parse', 'HEAD']).trim();
@@ -86,6 +88,7 @@ function collectLocal({directory, base, request, technical, ciConfig = null, rev
     policy_digest: digest(fs.readFileSync(path.join(__dirname, '../policy/change-acceptance.md'), 'utf8')),
     sources: {}, files: [], history: [], tickets: [], intent_confirmation: null, prior_findings: [],
     local_config_digest: digest(localConfig), claims: {title, description: request}};
+  if (screenshots) snapshot.screenshot_evidence = 1;
   const source = (filename, ref) => {
     if (!safePath(filename)) throw new Error('Unsafe local evidence path');
     // Reviewers may inspect their own frozen public engine through the CI
@@ -101,6 +104,15 @@ function collectLocal({directory, base, request, technical, ciConfig = null, rev
     const id = `${ref}:${filename}`;
     if (snapshot.sources[id]) return id;
     if (!git(directory, ['ls-tree', ref, '--', filename]).trim()) throw new SourceNotFound(filename);
+    if (screenshots && images.imagePath(filename)) {
+      const size = Number(git(directory, ['cat-file', '-s', `${ref}:${filename}`]).trim());
+      if (size > images.MAX_BYTES) throw new Error('Unsupported screenshot evidence: image exceeds 131072 bytes');
+      const bytes = cp.execFileSync('git', ['-C', directory, 'show', `${ref}:${filename}`], {maxBuffer: images.MAX_BYTES + 1});
+      const image = images.imageSource(filename, ref, bytes);
+      images.checkImages({...snapshot, sources: {...snapshot.sources, [id]: image}});
+      snapshot.sources[id] = image;
+      return id;
+    }
     const content = read('show', `${ref}:${filename}`);
     if (content.includes('\0') || (!unbounded && Buffer.byteLength(content) > FILE_LIMIT)) throw new Error('Binary or oversized local evidence');
     const contract = (ref === baseSha || (installation && ref === head)) && [config.readme, config.repository_policy].includes(filename);
@@ -148,6 +160,9 @@ function collectLocal({directory, base, request, technical, ciConfig = null, rev
       const failure = snapshot.lockfile_failures?.find(item => item.path === file.filename);
       if (failure && (error.code === 'ENOBUFS' || error.message === 'Binary or oversized local evidence')) throw lockfileError(file.filename, failure.reason);
       throw error;
+    }
+    if ([item.base_source, item.head_source].some(id => snapshot.sources[id]?.kind === 'image')) {
+      item.image = true; item.patch = images.IMAGE_PATCH;
     }
     // A whole added file is its patch body: keep the header and let the head source carry the text once.
     const compact = {...item, patch: item.patch.slice(0, item.patch.indexOf('\n', item.patch.indexOf('\n@@ ') + 1) + 1), patch_body: 'head_source'};
@@ -227,7 +242,7 @@ function gitContents(directory) {
       if (run(['cat-file', '-t', object], {encoding: 'utf8'}).trim() !== 'blob') return {data: []};
       const size = Number(run(['cat-file', '-s', object], {encoding: 'utf8'}).trim());
       if (size > CONTENTS_LIMIT) return {data: {encoding: 'none', content: '', size}};
-      return {data: {encoding: 'base64', content: run(['show', `${ref}:${filename}`], {maxBuffer: CONTENTS_LIMIT + 1}).toString('base64'), size}};
+      return {data: {encoding: 'base64', content: run(['show', `${ref}:${filename}`], {maxBuffer: CONTENTS_LIMIT + 1}).toString('base64'), size, sha: object}};
     }},
   }};
 }
