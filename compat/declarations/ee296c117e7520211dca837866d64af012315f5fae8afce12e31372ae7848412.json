@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "decision": "compatible",
+  "changes": [
+    {
+      "path": "src/local-harness.cjs",
+      "mode": 0,
+      "sha256": "20b0ad5a487bea35f45bf6c816b2bef784fc511cb8e171ac84a980a8203b06b5"
+    }
+  ]
+}

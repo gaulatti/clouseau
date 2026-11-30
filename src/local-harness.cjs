@@ -14,8 +14,12 @@ function compactSchema(schema) {
     if (Array.isArray(value.enum) && value.enum.length > 1) {
       const id = `choice_${digest([value.type, value.enum])}`;
       definitions[id] = {type: value.type, enum: value.enum};
-      return {...Object.fromEntries(Object.entries(value).filter(([key]) => !['type', 'enum'].includes(key))
-        .map(([key, item]) => [key, visit(item)])), $ref: `#/$defs/${id}`};
+      const siblings = Object.fromEntries(Object.entries(value).filter(([key]) => !['type', 'enum'].includes(key))
+        .map(([key, item]) => [key, visit(item)]));
+      // Strict structured-output validators reject any keyword beside a `$ref`, so a described choice
+      // wraps its reference in a single-branch `anyOf` that carries the siblings instead.
+      const reference = {$ref: `#/$defs/${id}`};
+      return Object.keys(siblings).length ? {...siblings, anyOf: [reference]} : reference;
     }
     return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, visit(item)]));
   }
