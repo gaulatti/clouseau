@@ -30,7 +30,7 @@
     {
       "path": "src/coverage-scope.cjs",
       "mode": 0,
-      "sha256": "065488a007f4c41e23b03532f208649afd2cd9c88d7534f5000cf92c07e4c61e"
+      "sha256": "b27393fcaa6b2aa8415135f86d9f254fa9fe9e86a5a3c021f3a156b28042ce63"
     },
     {
       "path": "src/coverage-util.cjs",
