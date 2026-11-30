@@ -46,7 +46,7 @@ function harness({gates = () => {}, missing = () => [], seam = 'checked', findin
       }
       value = {kind: 'report', report, request_sources: []};
     } else if (task.phase === 'integration') {
-      value = {dispositions: packet.seams.map(item => ({seam: item.id, state: seam, reason: 'Recorded by the fixture harness.'}))};
+      value = {dispositions: packet.seams.map(item => ({seam: item.id, state: seam, reason: 'Recorded by the fixture harness.', ...(seam === 'missing' ? {evidence: item.frozen_sources.map(({source, start, end, quote}) => ({source, start, end, quote}))} : {})}))};
     } else value = {answers: Object.fromEntries(Object.keys(task.schema.properties.answers.properties)
       .map(id => [id, id.includes('_excess_') ? 'level0' : 'level4']))};
     return {value, provenance: {harness: 'codex', role: task.role, phase: task.phase, session: `fictional-hold-session-${++calls}`,

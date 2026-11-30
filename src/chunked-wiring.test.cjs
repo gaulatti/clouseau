@@ -19,7 +19,7 @@ const REVIEWER = 'e'.repeat(40);
 
 // A harness that answers every kind of chunked task honestly: unit reports from the template, every seam checked.
 let instances = 0;
-function harness({failAfter = Infinity, delay = 0} = {}) {
+function harness({failAfter = Infinity, delay = 0, missing = false} = {}) {
   const instance = ++instances;
   const stats = {calls: 0, phases: {}};
   const ask = async task => {
@@ -31,10 +31,14 @@ function harness({failAfter = Infinity, delay = 0} = {}) {
     if (task.phase === 'investigation') {
       const report = packet.template;
       report.gates.forEach(gate => {gate.state = 'satisfied';});
+      if (missing && report.accounting.some(item => item.path === 'src/caller.cjs')) {
+        report.coverage.dependencies.push({path: 'src/callee.cjs', state: 'missing', reason: 'The callee is in another unit.'});
+        report.gates.find(gate => gate.name === 'review_completeness').state = 'unresolved';
+      }
       value = {kind: 'report', report, request_sources: []};
     } else {
       assert.equal(task.phase, 'integration', 'a finding-free review is never graded');
-      value = {dispositions: packet.seams.map(seam => ({seam: seam.id, state: 'checked', reason: 'Both ends were examined.'}))};
+      value = {dispositions: packet.seams.map(seam => ({seam: seam.id, state: 'checked', reason: 'Both ends were examined.', evidence: seam.frozen_sources.map(({source, start, end, quote}) => ({source, start, end, quote}))}))};
     }
     return {value, provenance: {harness: 'codex', role: task.role, phase: task.phase, session: `fictional-session-${instance}-${stats.calls}`,
       request_digest: digest(task.prompt), response_digest: digest(value), transport_digest: digest({fixture_only: value})}};
@@ -65,8 +69,8 @@ async function withChange({rows, chunked, force}, run) {
 }
 
 // review -> publish -> what CI does: load the committed files, rebuild the bundle, verify it against the protected config.
-async function reviewPublishVerify({f, args, deps, state, config}, {expectParts}) {
-  const fake = harness();
+async function reviewPublishVerify({f, args, deps, state, config}, {expectParts, missing = false}) {
+  const fake = harness({missing});
   const result = await runReview(args, {...deps, ask: fake.ask});
   assert.equal(result.decision, 'auto_approve'); assert.ok(result.receipt);
   assert.equal(result.harness_invocations, fake.stats.calls);
@@ -203,4 +207,18 @@ test('an agent-driven chunked review asks for one session at a time and records 
     const again = await runReview({...args, identity: undefined, agent: 'claude'}, {...deps, ask: harness().ask});
     assert.equal(again.status, 'awaiting_agent');
     assert.equal(again.sequence, 1);
+  }));
+
+
+test('integration clears cross-unit missing dependencies, issues a receipt, and CI re-derives the clearance', () =>
+  withChange({rows: {files: ['src/caller.cjs', 'src/callee.cjs'].map(path =>
+    ({path, base_size: 0, head_size: 60}))}, force: true, chunked: {params: {C: 1, S: 100000}}}, async context => {
+    fs.writeFileSync(path.join(context.f.directory, 'src/caller.cjs'), "const callee = require('./callee.cjs');\nmodule.exports = callee;\n");
+    fs.writeFileSync(path.join(context.f.directory, 'src/callee.cjs'), 'module.exports = () => 42;\n');
+    git(context.f.directory, ['add', '.']);
+    git(context.f.directory, ['commit', '-qm', 'test: connect the two fixture units']);
+    const {record} = await reviewPublishVerify(context, {expectParts: false, missing: true});
+    assert.ok(record.seams.length > 0);
+    assert.ok(record.result.reviews.every(review => review.unit_reports.some(part =>
+      part.report.coverage.dependencies.some(item => item.state === 'missing'))));
   }));

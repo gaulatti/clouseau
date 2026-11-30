@@ -35,3 +35,20 @@ accepts (no merged report or scores stored); `reviews` carry the merged reports 
   Integrity refusals: `chunk_config_invalid`, `plan_invalid`, `seams_invalid`, `integration_invalid`, `partition_invalid`.
 * Not supported while concurrent: the agent-session exchange numbers sessions by call order, so wiring must key
   agent sessions by `task.unit`, `task.role` and `task.phase`.
+
+## Integration source proof and unit completeness
+
+The integration prompt identifies frozen `snapshot.json` and its `sources` root. Local CLI prompts also name its absolute
+location. Each seam carries bounded frozen-source windows for tool-free reviewers; a truncated window does not establish
+that the rest of the file was read. Reviewers must use frozen bytes, never infer missing files from their working directory.
+
+Integration dispositions may include `evidence` entries `{source, start, end, quote}`. Coordinates are one-based and quotes
+must exactly match those lines in the frozen source. An answer marking every requested seam `missing` without any valid
+citation is invalid and follows the existing retry/session-failure path. It does not become a finding. Controller-generated
+overflow entries remain missing completeness evidence and are not reviewer answers.
+
+A unit's missing dependency can become inspected only when that role's integration marked its matching cross-unit seam
+`checked` and cited both endpoint sources. The unit must own one endpoint and the missing path must be the foreign endpoint with current-head source.
+Unrelated missing paths, missing source inventory, unchecked seams, and independent unresolved gates still hold approval.
+Original unit reports remain unchanged in the record; the receipt verifier derives the same clearance and proof from the
+signed integration entries. Unit reviewers still cannot request sources outside their unit.
