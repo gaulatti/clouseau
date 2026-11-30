@@ -58,7 +58,10 @@ report and a source directory that does not overlap another part.
   A plain directory called `bin` or `obj` remains application source. Existing
   LCOV inventories do not acquire these additional exclusions. Cargo `target`
   and SwiftPM `.build` retain their existing root-manifest rules.
-* Existing coverage-ignore directive checks remain active. Symbolic source files,
+* Existing coverage-ignore directive checks remain active, and Cobertura also rejects
+  any source that mentions C# `ExcludeFromCodeCoverage` (including the `Attribute`
+  suffix, namespace-qualified and `assembly:`/`method:` targeted forms), because
+  Coverlet drops such code from the report. Symbolic source files,
   missing files and unexpected report paths fail closed. No report code executes.
 
 Relative `<source>` values resolve from the application working directory. A class

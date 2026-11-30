@@ -23,6 +23,9 @@ const IGNORE_DIRECTIVE = /\b(?:c8|istanbul|v8)\s+ignore\b/;
 // Added for a custom suffix list only: the exclusion markers of lcov producers (LCOV_EXCL_*, GRCOV_EXCL_*), Rust's
 // `#[coverage(off)]` and tarpaulin's skip attributes. Any mention fails the gate, as the JS/TS directives do.
 const CUSTOM_IGNORE_DIRECTIVE = /\b(?:c8|istanbul|v8)\s+ignore\b|\b(?:LCOV|GRCOV)_EXCL|coverage\s*\(\s*off\s*\)|\btarpaulin(?:::skip|_include)\b/;
+// Cobertura only: the custom-suffix set plus C# `[ExcludeFromCodeCoverage]`, in any attribute spelling (`Attribute`
+// suffix, namespace-qualified, `assembly:`/`method:` targets), which removes code from Coverlet's measurement.
+const DOTNET_IGNORE_DIRECTIVE = new RegExp(`${CUSTOM_IGNORE_DIRECTIVE.source}|\\bExcludeFromCodeCoverage`);
 
 // `root` is the resolved source directory, consulted only for the manifest that makes a build-output directory.
 function scopeFor(suffixes, root, {dotnet = false} = {}) {
@@ -37,7 +40,7 @@ function scopeFor(suffixes, root, {dotnet = false} = {}) {
     custom,
     suffixes: new Set(list),
     label: custom ? list.join(' ') : 'JS/TS',
-    ignorePattern: custom ? CUSTOM_IGNORE_DIRECTIVE : IGNORE_DIRECTIVE,
+    ignorePattern: dotnet ? DOTNET_IGNORE_DIRECTIVE : custom ? CUSTOM_IGNORE_DIRECTIVE : IGNORE_DIRECTIVE,
     // Whether the directory chain (names from the source directory down, ending at a directory) is excluded.
     excludesDirectories: parts => parts.some((part, index) => EXCLUDED_DIRECTORIES.has(part) ||
       custom && (CUSTOM_EXCLUDED_ANYWHERE.has(part) || index === 0 && buildOutput(part) || dotnetOutput(part, index, parts))),
