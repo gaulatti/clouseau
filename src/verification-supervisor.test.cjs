@@ -9,7 +9,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const cp = require('node:child_process');
-const {supervised, signalGroup, processes, track, related, holders, fifoHolders, fifo, channels, sweep, watch} = require('./verification-supervisor.cjs');
+const {supervised, signalGroup, processes, track, related, holders, fifoHolders, fifo, channels, sweep, forward, unavailable, watch} = require('./verification-supervisor.cjs');
 
 const alive = pid => {try {process.kill(pid, 0); return true;} catch {return false;}};
 
@@ -62,14 +62,22 @@ test('a signal goes to the process group, and a group that is already gone is no
   assert.doesNotThrow(() => signalGroup(4321, 'SIGKILL', gone));
 });
 
-test('the process table is read from /proc on Linux and from ps elsewhere, with start times, and unreadable entries are skipped', () => {
+test('the process table is read from /proc on Linux and from ps elsewhere, with start times; entries without a readable stat are skipped, and an unreadable environment only leaves an entry unmarked', () => {
   const stat = (pid, name, ppid, start) => `${pid} (${name}) S ${ppid} ${pid} ${pid} 0 -1 4194560 1 0 0 0 0 0 0 0 20 0 1 0 ${start} 1 1`;
+  // 13's environment cannot be read (a non-dumpable process): it is still listed, unmarked, with its pid and start time.
   const files = {'/proc/10/stat': stat(10, 'a b', 1, 500), '/proc/10/environ': 'A=1\0CLOUSEAU_VERIFICATION_RUN=x,tok\0',
-    '/proc/11/stat': stat(11, 'c) d', 10, 501), '/proc/11/environ': 'A=1\0'};
+    '/proc/11/stat': stat(11, 'c) d', 10, 501), '/proc/11/environ': 'A=1\0', '/proc/13/stat': stat(13, 'e', 1, 503)};
   const read = [];
-  const readFile = name => {read.push(name); if (name in files) return files[name]; throw Object.assign(new Error('gone'), {code: 'ENOENT'});};
-  assert.deepEqual(processes('tok', {platform: 'linux', readdir: () => ['self', '10', '11', '12'], readFile}),
-    [{pid: 10, ppid: 1, start: '500', marked: true}, {pid: 11, ppid: 10, start: '501', marked: false}]);
+  const readFile = name => {
+    read.push(name);
+    if (name in files) return files[name];
+    throw name === '/proc/13/environ' ? Object.assign(new Error('denied'), {code: 'EACCES'}) : Object.assign(new Error('gone'), {code: 'ENOENT'});
+  };
+  const linux = {platform: 'linux', readdir: () => ['self', '10', '11', '12', '13'], readFile};
+  assert.deepEqual(processes('tok', linux),
+    [{pid: 10, ppid: 1, start: '500', marked: true}, {pid: 11, ppid: 10, start: '501', marked: false}, {pid: 13, ppid: 1, start: '503', marked: false}]);
+  // So a descendant the supervisor already tracks is still found though its environment cannot be read.
+  assert.deepEqual(related('tok', null, {...linux, known: new Map([[13, '503']])}).pids.sort(), [10, 11, 13]);
   read.length = 0;
   assert.deepEqual(processes(null, {platform: 'linux', readdir: () => ['10'], readFile}), [{pid: 10, ppid: 1, start: '500', marked: false}]);
   assert.deepEqual(read, ['/proc/10/stat'], 'without a token no environment is read');
@@ -98,14 +106,58 @@ test('tracking remembers every descendant of the command by pid and start time, 
   assert.deepEqual(second.map(entry => entry.pid), [5000044]);
   assert.equal(known.has(5000045), false);
   assert.deepEqual(track(5000040, known, table([[5000042, 1, 12], [5000044, 5000042, 13]])), []);
+  // Without a root named, a process that reuses the command's pid after it exited is not taken for the command.
+  const fresh = new Map();
+  assert.deepEqual(track(null, fresh, table([[5000040, 1, 30], [5000046, 5000040, 31]])), []);
+  assert.equal(fresh.size, 0);
 });
 
-test('related processes are the marked ones, the tracked ones still alive as themselves, and every live descendant of either or of the roots, never the caller', () => {
+test('related processes are the marked ones, the tracked ones still alive as themselves (the command included), and every live descendant of either, never the caller', () => {
   const rows = [[5000030, 1, 10], [5000031, 5000030, 11], [5000032, 5000031, 12], [5000033, 1, 13, 'd tok'], [5000034, 5000033, 14], [5000035, 1, 15], [5000036, 1, 16], [5000037, 5000036, 17], [5000038, 1, 18], [process.pid, 5000030, 19]];
-  const known = new Map([[5000036, 'Wed Dec  2 14:03:16 2026'], [5000038, 'Wed Dec  2 14:03:99 2026']]);
-  assert.deepEqual(related('tok', [5000030], {...table(rows), known}).sort(), [5000030, 5000031, 5000032, 5000033, 5000034, 5000036, 5000037]);
-  assert.deepEqual(related('tok', [5000030], table(rows)).sort(), [5000030, 5000031, 5000032, 5000033, 5000034]);
+  const known = new Map([[5000030, 'Wed Dec  2 14:03:10 2026'], [5000036, 'Wed Dec  2 14:03:16 2026'], [5000038, 'Wed Dec  2 14:03:99 2026']]);
+  const sorted = ({pids, group}) => ({pids: pids.sort(), group});
+  assert.deepEqual(sorted(related('tok', 5000030, {...table(rows), known})),
+    {pids: [5000030, 5000031, 5000032, 5000033, 5000034, 5000036, 5000037], group: true});
+  // A leader whose start time was never recorded is neither a root nor a group to signal.
+  assert.deepEqual(sorted(related('tok', 5000030, table(rows))), {pids: [5000033, 5000034], group: false});
 });
+
+test('a leader pid reused by another process is not the command: neither it, its children nor its group are signalled, and the group of an exited leader still is', () => {
+  const known = new Map([[5000070, 'Wed Dec  2 14:03:10 2026'], [5000072, 'Wed Dec  2 14:03:12 2026']]);
+  // 5000070 exited; the pid now belongs to an unrelated process started later (5000070 at :40) with a child 5000071.
+  // 5000072, a descendant seen earlier, is still alive as itself.
+  const recycled = table([[5000070, 1, 40], [5000071, 5000070, 41], [5000072, 1, 12]]);
+  assert.deepEqual(related('tok', 5000070, {...recycled, known}), {pids: [5000072], group: false});
+  const kills = [];
+  sweep(5000070, 'tok', {known, kill: (pid, signal) => kills.push([pid, signal]), find: (token, leader, options) => related(token, leader, {...options, ...recycled})});
+  assert.deepEqual(kills, [[5000072, 'SIGKILL'], [5000072, 'SIGKILL'], [5000072, 'SIGKILL']]);
+  const sent = [];
+  forward(5000070, 'SIGTERM', 'tok', {known, kill: (pid, signal) => sent.push([pid, signal]), find: (token, leader, options) => related(token, leader, {...options, ...recycled})});
+  assert.deepEqual(sent, []);
+  // The leader exited and nobody has its pid: the group still holds the command's processes and is signalled.
+  const exited = table([[5000072, 1, 12]]);
+  assert.deepEqual(related('tok', 5000070, {...exited, known}), {pids: [5000072], group: true});
+  forward(5000070, 'SIGTERM', 'tok', {known, kill: (pid, signal) => sent.push([pid, signal]), find: (token, leader, options) => related(token, leader, {...options, ...exited})});
+  assert.deepEqual(sent, [[-5000070, 'SIGTERM']]);
+});
+
+test('a program that cannot be run is refused before the gate with the error spawn would give', {skip: process.platform === 'win32'}, () => checkout(directory => {
+  fs.writeFileSync(path.join(directory, 'plain'), '');
+  fs.writeFileSync(path.join(directory, 'tool'), '#!/bin/sh\n', {mode: 0o755});
+  fs.mkdirSync(path.join(directory, 'folder'));
+  const code = (program, env, cwd = directory) => unavailable(program, env, cwd)?.code ?? null;
+  assert.equal(code('sh', {PATH: process.env.PATH}), null);
+  assert.equal(code('sh', {}), null, 'without PATH the default search path is used');
+  assert.equal(code('tool', {PATH: `/clouseau-missing:${directory}`}), null);
+  assert.equal(code('./tool', {PATH: '/clouseau-missing'}), null);
+  assert.equal(code('clouseau-no-such-tool', {PATH: directory}), 'ENOENT');
+  assert.equal(code('plain', {PATH: `${directory}:/clouseau-missing`}), 'EACCES');
+  assert.equal(code('folder', {PATH: directory}), 'EACCES');
+  assert.equal(code('./folder', {}), 'EACCES');
+  assert.equal(code('tool', {PATH: ''}), null, 'an empty PATH entry is the working directory');
+  assert.equal(unavailable('nothing/here', {}, directory).message, 'spawn nothing/here ENOENT');
+  assert.equal(code(path.join(directory, 'plain', 'below'), {}), 'ENOENT');
+}));
 
 test('holders are the other processes on the far end of the given descriptors', () => {
   assert.deepEqual(holders([4], {platform: 'linux'}), []);
@@ -180,30 +232,41 @@ test('channels are FIFOs on Linux, read until every writer is gone, and Node pip
   assert.equal(await read(streams[0]), 'piped\n');
 });
 
-test('a sweep kills the group, what it found and what holds the output, repeats while it finds more, and stops after a bounded number of passes', () => {
+test('a sweep kills the group while it is the command\'s, what it found and what holds the output, repeats while it finds more, and stops after a bounded number of passes', () => {
   const kills = [];
   const kill = (pid, signal) => {kills.push([pid, signal]); if (pid === 7) throw Object.assign(new Error('kill ESRCH'), {code: 'ESRCH'});};
-  sweep(50, 'tok', {kill, find: () => [50]});
+  sweep(50, 'tok', {kill, find: () => ({pids: [50], group: true})});
   assert.deepEqual(kills, [[-50, 'SIGKILL'], [50, 'SIGKILL']]);
   kills.length = 0;
   const known = new Map([[9, 'x']]);
-  const found = [[50, 7], [50]];
+  const found = [{pids: [50, 7], group: true}, {pids: [50], group: true}];
   const held = [[7], []];
-  sweep(50, 'tok', {known, kill, find: (token, roots, options) => (assert.deepEqual([token, roots, options], ['tok', [50], {known}]), found.shift()), holding: () => held.shift()});
+  sweep(50, 'tok', {known, kill, find: (token, leader, options) => (assert.deepEqual([token, leader, options], ['tok', 50, {known}]), found.shift()), holding: () => held.shift()});
   assert.deepEqual(kills, [[-50, 'SIGKILL'], [50, 'SIGKILL'], [7, 'SIGKILL'], [-50, 'SIGKILL'], [50, 'SIGKILL']]);
   kills.length = 0;
-  sweep(50, 'tok', {kill, find: () => [8]});
-  assert.equal(kills.filter(([pid]) => pid === 8).length, 3);
+  sweep(50, 'tok', {kill, find: () => ({pids: [8], group: false})});
+  assert.deepEqual(kills, [[8, 'SIGKILL'], [8, 'SIGKILL'], [8, 'SIGKILL']]);
+  kills.length = 0;
+  sweep(50, 'tok', {kill, find: () => ({pids: [], group: false})});
+  assert.deepEqual(kills, []);
+});
+
+test('a forwarded signal goes to the group while it is the command\'s', () => {
+  const sent = [];
+  forward(50, 'SIGINT', 'tok', {kill: (pid, signal) => sent.push([pid, signal]), find: () => ({pids: [], group: true})});
+  forward(50, 'SIGINT', 'tok', {kill: (pid, signal) => sent.push([pid, signal]), find: () => ({pids: [], group: false})});
+  assert.deepEqual(sent, [[-50, 'SIGINT']]);
 });
 
 test('the watchdog kills only when the supervisor went away without saying it was done, with what the supervisor told it', () => {
   const {EventEmitter} = require('node:events');
   for (const [args, chunks, expected] of [
-    [['61', 'tok'], ['12 Wed', ' Dec  2 14:03:11 2026\n', 'do', 'ne\n'], null],
-    [['61', 'tok'], [], [61, 'tok', [], []]],
-    [['61', 'tok'], ['done'], null],
+    [['tok'], ['12 Wed', ' Dec  2 14:03:11 2026\n', 'leader 12\n', 'do', 'ne\n'], null],
+    // The supervisor died before naming the command: its gate never opened, and there is no group to signal.
+    [['tok'], [], [null, 'tok', [], []]],
+    [['tok'], ['done'], null],
     // No process holds a FIFO with this made-up identity (and where there is no /proc, nobody is found).
-    [['61', 'tok', '0:1'], ['12 500\n13 501\nnoise\npartial'], [61, 'tok', [[12, '500'], [13, '501']], []]],
+    [['tok', '0:1'], ['12 500\nleader 12\n13 501\nnoise\npartial'], [12, 'tok', [[12, '500'], [13, '501']], []]],
   ]) {
     const input = new EventEmitter();
     const ended = []; const exits = [];
@@ -265,5 +328,15 @@ async function signalsAndOrphans(directory, processes) {
 }
 
 test('a supervisor finishes as the command did even when its watchdog is already gone', {skip: process.platform === 'win32'}, () => checkout(directory => {
-  assert.equal(command(directory, ['sh', '-c', 'sleep 1; pkill -9 -f "verification-supervisor.cjs watch $$ "; sleep 0.5; exit 5']).status, 5);
+  assert.equal(command(directory, ['sh', '-c', 'sleep 1; pkill -9 -f "verification-supervisor.cjs watch ${CLOUSEAU_VERIFICATION_RUN##*,}"; sleep 0.5; exit 5']).status, 5);
+}));
+
+test('a gate shell that cannot start is reported as the error that kept the command from starting', {skip: process.platform === 'win32'}, () => checkout(directory => {
+  // The supervisor in a process of its own, with a spawn that cannot find the gate's shell.
+  const script = `const cp = require('node:child_process'); require(${JSON.stringify(supervisorPath)}).supervise(['30', 'sh', '-c', 'echo ran > ran.txt'],` +
+    ` {spawn: (file, args, options) => cp.spawn(file === '/bin/sh' ? '/clouseau-missing/sh' : file, args, options)});`;
+  const result = cp.spawnSync(process.execPath, ['-e', script], {cwd: directory, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe', 'pipe']});
+  assert.equal(result.status, 127);
+  assert.equal(JSON.parse(result.output[3]).code, 'ENOENT');
+  assert.equal(fs.existsSync(path.join(directory, 'ran.txt')), false);
 }));

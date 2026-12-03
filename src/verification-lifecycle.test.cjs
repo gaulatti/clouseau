@@ -112,6 +112,32 @@ test('G3: a command ends with the review, even when the whole review process gro
   } finally {try {process.kill(-child.pid, 'SIGKILL');} catch {/* already gone */}}
 }));
 
+// The supervisor in a review process of its own group, with a spawn that SIGKILLs that whole group the moment the command's
+// process exists, before anything else the supervisor does: a deterministic stand-in for a group kill that lands between
+// the command's start and the rest of the supervisor's startup.
+function killedAtStart(directory, verification) {
+  const script = `const cp = require('node:child_process'); const fs = require('node:fs');` +
+    `require(${JSON.stringify(SUPERVISOR)}).supervise(['60', ...${JSON.stringify(verification)}], {spawn: (file, args, options) => {` +
+    `const child = cp.spawn(file, args, options);` +
+    `if (args[1] !== 'watch') {fs.writeFileSync('spawned.pid', String(child.pid)); process.kill(-process.pid, 'SIGKILL');}` +
+    `return child;}});`;
+  const child = cp.spawn(process.execPath, ['-e', script], {cwd: directory, detached: true, stdio: 'ignore'});
+  child.ended = new Promise(resolve => child.on('close', (status, signal) => resolve({status, signal})));
+  return child;
+}
+
+test('G3: a review group killed the moment the command exists, before the supervisor finished starting, leaves nothing running',
+  {skip}, () => checkout(async directory => {
+    const child = killedAtStart(directory, ['sh', '-c', 'echo $$ > leader.pid; sleep 600 & echo $! > grandchild.pid; wait']);
+    try {
+      assert.deepEqual(await child.ended, {status: null, signal: 'SIGKILL'});
+      const spawned = readPid(directory, 'spawned.pid');
+      assert.ok(spawned > 0, 'the command was started');
+      assert.equal(await until(() => !alive(spawned) && !alive(readPid(directory, 'leader.pid')) && !alive(readPid(directory, 'grandchild.pid')), 5000), true,
+        'the command outlived a review group killed during the supervisor\'s startup');
+    } finally {try {process.kill(-child.pid, 'SIGKILL');} catch {/* already gone */}}
+  }));
+
 test('G4: a forwarded signal is followed by SIGKILL after a bounded grace, and an interrupted command leaves nothing behind',
   {skip}, () => checkout(async directory => {
     const stubborn = review(directory, ['sh', '-c',
