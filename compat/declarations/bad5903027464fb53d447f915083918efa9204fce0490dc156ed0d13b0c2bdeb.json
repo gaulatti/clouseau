@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "decision": "incompatible",
+  "changes": [
+    {
+      "path": "src/verification-supervisor.cjs",
+      "mode": 0,
+      "sha256": "28053d0eace666fc28916dd65614928a25c7e0e481a26f720224198402fd33ea"
+    }
+  ]
+}

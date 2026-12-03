@@ -1,0 +1,58 @@
+# Verification supervisor
+
+`src/verification-supervisor.cjs` runs one local verification command and ends every process the command started. Its
+interface is `supervised(run, argv, seconds, settings)`: `run` is `child_process.spawnSync`, `argv` the command, `seconds`
+the command's limit and `settings` the review's `spawnSync` settings (working directory, encoding, output buffer and the
+credential-filtered environment). It returns what `spawnSync` would return for the command itself (status, signal, output,
+and an `error` when the command could not start or ran out of time, `ETIMEDOUT`). Local review's runner
+(`executeVerification` in `src/local-cli.cjs`) uses it for every verification command when it loads it.
+
+The supervisor kills every process in the command's process group, every process that carries the command's token,
+every process still holding the command's output, every live descendant of the command, and every descendant it has seen
+since the command started:
+
+- The command leads a process group of its own, and its environment carries a token (`CLOUSEAU_VERIFICATION_RUN`), so
+  descendants that leave the group (`setsid`, `setpgid`, a daemonizing test server) can still be found. On macOS, `ps`
+  cannot show the environment of protected system binaries.
+- Every 250 ms the supervisor reads the process table and remembers each descendant of the command by pid and start time.
+  A descendant it has seen stays known after its parent exits and it is reparented, whatever its group or environment;
+  the start time keeps a later process that reuses the pid from being mistaken for it.
+- The command writes into channels only the supervisor reads: on Linux FIFOs the supervisor makes (so every process
+  holding one is found by the FIFO's identity in `/proc`), elsewhere Node's pipes (whose holders `lsof` finds). A
+  descendant that keeps them open cannot hold up the review: the command is over when it has exited and its output has
+  closed, and the limit covers both.
+- When the command is over, the supervisor kills everything above that is left. A recipe command must therefore not leave
+  a server running for a later command; it starts and stops what it needs. The engine before the supervisor let such a
+  server live on, so this change is declared review-incompatible: receipts issued under the earlier semantics are not
+  carried forward ([receipt compatibility](receipt-compatibility.md)).
+- When the time is up, the supervisor kills first and only then reports the timeout, so a review that stopped reading
+  cannot keep the command alive.
+- `SIGINT`, `SIGTERM` and `SIGHUP` are forwarded to the group and followed by `SIGKILL` after 5 seconds.
+- If the review goes away, killed alone or with its whole process group, the command goes too: the supervisor notices it
+  has a new parent, and a detached watchdog kills the command if the supervisor itself dies without finishing. The
+  supervisor tells the watchdog every descendant it has seen and the identity of the FIFOs. The review also bounds the
+  supervisor, at the command's limit plus 30 seconds.
+
+What stays bounded: the review always returns within the command's limit, or within the limit plus 30 seconds if the
+supervisor itself hangs. On Linux the same 30 seconds apply when a process still holding the command's output survives
+the kill (one the supervisor cannot see or kill, below): the supervisor's read of that FIFO only ends when every writer is
+gone, so the review's own bound ends the supervisor.
+
+What can survive is a descendant that does all of the following at once:
+
+- leaves the command's process group;
+- carries no token the supervisor can read: it was started with a cleared environment (`env -i`, Node `spawn` with
+  `env: {}`), or on macOS it is a protected system binary such as `sh`, `bash` or `perl`;
+- holds neither output stream (it redirected or closed them);
+- loses its parent before the supervisor's next look at the process table, that is within 250 ms of being started.
+
+On macOS one more case survives when the supervisor itself is killed (for example with the review's whole process group):
+a descendant that meets the first, second and last condition above while it still holds the output. The watchdog finds
+output holders through the supervisor's own pipe descriptors, which are gone with the supervisor; on Linux it finds them
+through the FIFOs' identity, so the case does not arise there.
+
+On Linux, a FIFO held only by a process of another user (a set-user-ID program) is not visible in `/proc`; where `mkfifo`
+is unavailable the supervisor falls back to Node's pipes and Linux has no output-holder lookup. Closing the remaining gap
+needs containment that an unprivileged Node 22 program cannot set up: a child subreaper (`prctl(PR_SET_CHILD_SUBREAPER)`,
+which Node does not expose), a PID namespace or a delegated cgroup. macOS offers no subreaper at all, so there the same
+bound is the best available.
