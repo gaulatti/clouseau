@@ -220,14 +220,16 @@ refuses the review before any command runs. The declaration is part of the recip
 A command that reaches its limit is stopped and recorded as timed out, in ordinary local review and in initial installation
 alike (installation runs its recipe through the same runner). Where the engine carries the verification supervisor
 (`src/verification-supervisor.cjs`), the runner starts every command under it, and the supervisor also ends everything the
-command started; an engine without it stops the command itself, as before.
+command started; an engine without it stops the command itself with `SIGKILL` at the limit (not `SIGTERM`, which a command
+can handle and keep running past its limit). Without the supervisor, processes the command itself started are not ended
+and can outlive the review, as before.
 
 The refusal names the command, the limit and the remedy: `<command> timed out after 300 s; raise timeout_seconds in the
 recipe or run on a quieter machine`, or, for an additional check, `<command> timed out after 300 s; additional checks always
 have 300 s and timeout_seconds does not apply to them: shorten or split the check, or run on a quieter machine`. A review
 that signs nothing shows the same facts as the local notice `verification_timed_out`
 ([notices](notices.md#local-review-notices)), and a timed-out command gets no other notice from the output it printed
-before it was stopped.
+before it was stopped. A signing review (an enrolled identity) refuses with that sentence instead and shows no local notice.
 
 ### Agent-driven review inside an AI harness
 

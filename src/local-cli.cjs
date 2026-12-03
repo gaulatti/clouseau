@@ -96,11 +96,11 @@ function executeVerification({directory, config, additional = [], run = cp.spawn
     log?.start(argv);
     // The real runner goes through the supervisor when the engine carries it, so a timeout can end everything the command
     // started (verification-supervisor.cjs). Otherwise, and for an injected runner, the runner is given the command itself and
-    // the time limit.
+    // the time limit, with SIGKILL: a command that handles SIGTERM and keeps working must not hold the review past its limit.
     const settings = {cwd: directory, encoding: 'utf8', maxBuffer: 3000000, env};
     try {
       result = (run === cp.spawnSync && supervise ? supervise(run, argv, seconds, settings) :
-        run(argv[0], argv.slice(1), {...settings, timeout: seconds * 1000})) || {status: null, error: new Error('Verification process returned no result')};
+        run(argv[0], argv.slice(1), {...settings, timeout: seconds * 1000, killSignal: 'SIGKILL'})) || {status: null, error: new Error('Verification process returned no result')};
     } catch (error) {result = {status: null, error};}
     const timedOut = result.error?.code === 'ETIMEDOUT';
     log?.end(argv, result);

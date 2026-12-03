@@ -256,6 +256,23 @@ test('a timed-out additional check is named as one, and its remedy is not a reci
   assert.ok(recipe.includes('verification command 0 (`a`)') && recipe.includes('raise its entry in `timeout_seconds`'), recipe);
 });
 
+test('the timeout notice is documented for reviews that sign nothing, and a signing review as the refusal (R2: timeout-notice-signing-documentation)', () => {
+  // A signing review (enrolled identity) evaluates the attestation before any local notice and refuses on a timed-out command.
+  const attestation = require('./verification-attestation.cjs');
+  const technical = {verification_status: 'failed', coverage: {status: 'unavailable'},
+    commands: [{argv: ['bash', 'verify'], exit_code: null, error: {code: 'ETIMEDOUT', message: 'timed out'}, timeout_seconds: 300}]};
+  assert.throws(() => attestation.evaluate({directory: '/x', config: {}, ciConfig: {}, baseSha: 'a'.repeat(40), verify: () => {}, work: '/x', technical}),
+    /no receipt is signed: bash verify timed out after 300 s; raise timeout_seconds/);
+  const docs = fs.readFileSync(path.join(__dirname, '../docs/notices.md'), 'utf8');
+  const row = docs.split('\n').find(line => line.startsWith('| `verification_timed_out` |'));
+  assert.ok(row, 'docs/notices.md has the verification_timed_out row');
+  assert.doesNotMatch(row, /signed or not/);
+  assert.match(row, /a review that signs nothing/);
+  assert.match(row, /signing review .*refusal/);
+  const guide = fs.readFileSync(path.join(__dirname, '../docs/local-review.md'), 'utf8');
+  assert.match(guide, /A signing review \(an enrolled identity\) refuses with that sentence instead and shows no local notice/);
+});
+
 test('a timed-out command is diagnosed only as a timeout, while other commands keep their missing-tool notices (R1: timeout-notice-misdiagnosis)', () => {
   const shadow = 'No module named coverage.__main__; \'coverage\' is a package and cannot be directly executed';
   const timedOut = stderr => ({argv: ['bash', 'verify'], exit_code: null, stdout: '', stderr, error: {code: 'ETIMEDOUT', message: 'timed out'}, timeout_seconds: 300});

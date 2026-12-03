@@ -15,7 +15,7 @@
     {
       "path": "src/local-cli.cjs",
       "mode": 0,
-      "sha256": "2c7055a3fd44e39ca0573cde4b95b7c01a8f8df4b0d19f47e62bddf63b707701"
+      "sha256": "7f90a20de8a44436d02a13f8eb768853abef611acc1ccce2e9c0fccde2c75e2e"
     },
     {
       "path": "src/local-git.cjs",

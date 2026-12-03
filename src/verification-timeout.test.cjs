@@ -10,6 +10,7 @@ const {readLocalConfig} = require('./local-git.cjs');
 const {coverageParts, MAX_TIMEOUT_SECONDS} = require('./coverage-plan.cjs');
 const attestation = require('./verification-attestation.cjs');
 const cp = require('node:child_process');
+const {repository} = require('../test/local-git-fixture.cjs');
 
 const recipe = {version: 1, base_branch: 'main', readme: 'README.md', repository_policy: 'AGENTS.md', verification: [['a'], ['b']],
   coverage: {format: 'lcov', report: 'lcov.info', source_directory: 'src'}};
@@ -83,6 +84,35 @@ test('an additional check is recorded as one, and its timeout refusal does not p
     error => refusal.test(error.message) && !/raise timeout_seconds/.test(error.message));
 }));
 
+test('the review entry point admits a recipe timeout beyond the additional-check list and runs each plan with its own limits (R2: additional-check-cli-timeout-map-regression)', () =>
+  repository(async f => {
+    const {runReview} = require('./local-cli.cjs');
+    const state = fs.mkdtempSync(path.join(os.tmpdir(), 'clouseau-timeout-cli-'));
+    try {
+      const request = path.join(state, 'requirement.txt'); fs.writeFileSync(request, 'Reject missing input.');
+      const plan = path.join(state, 'checks.json'); fs.writeFileSync(plan, JSON.stringify([['extra-check']]));
+      const seen = [];
+      const verify = options => executeVerification({...options, log: null, run: (program, args, settings) => {seen.push([program, settings.timeout]); return pass;}});
+      const ask = async () => {throw new Error('stop after verification');};
+      await assert.rejects(runReview({directory: f.directory, base: f.base, 'request-file': request, 'additional-checks': plan},
+        {state, ask, verify, installed: () => ({sha: 'e'.repeat(40), digest: require('./local-version.cjs').engineDigest(), clean: true})}),
+      /stop after verification/);
+      assert.deepEqual(seen, [['first', 300000], ['second', 900000], ['extra-check', 300000]]);
+    } finally {fs.rmSync(state, {recursive: true, force: true});}
+  }, directory => {
+    // The accepted base recipe: two commands, a timeout for index 1, which is beyond the one-entry additional-check list.
+    const accepted = JSON.parse(fs.readFileSync(path.join(directory, '.clouseau-local.json'), 'utf8'));
+    fs.writeFileSync(path.join(directory, '.clouseau-local.json'), JSON.stringify({...accepted, verification: [['first'], ['second']], timeout_seconds: {1: 900}}));
+  }));
+
+test('without a supervisor the real runner still returns at the limit when the command ignores SIGTERM (R2: direct-runner-deadline)', {skip: process.platform === 'win32'}, () => checkout(directory => {
+  const ignoresTerm = [process.execPath, '-e', "process.on('SIGTERM', () => {}); setTimeout(() => {}, 15000)"];
+  const started = Date.now();
+  const [command] = executeVerification({directory, config: {...recipe, verification: [ignoresTerm], timeout_seconds: {0: 1}}, log: null, supervise: null}).commands;
+  assert.ok(Date.now() - started < 8000, `returned after ${Date.now() - started} ms with a 1 s limit`);
+  assert.deepEqual([command.exit_code, command.error?.code, command.timeout_seconds, command.signal], [null, 'ETIMEDOUT', 1, 'SIGKILL']);
+}));
+
 // The verification supervisor (src/verification-supervisor.cjs) is a separate change. The runner uses it when this engine carries
 // it (local-cli.cjs `supervisor()`); the tests below that need it end to end are skipped, with this reason, where it is absent.
 const SUPERVISOR = path.join(__dirname, 'verification-supervisor.cjs');
@@ -121,7 +151,7 @@ test('without a supervisor the real runner is spawnSync with the limit of the co
   const started = Date.now();
   const [command] = executeVerification({directory, config: {...recipe, verification: [['sh', '-c', 'exec sleep 30']], timeout_seconds: {0: 1}}, log: null, supervise: null}).commands;
   assert.ok(Date.now() - started < 20000, `returned after ${Date.now() - started} ms with a 1 s limit`);
-  assert.deepEqual([command.exit_code, command.error?.code, command.timeout_seconds, command.signal], [null, 'ETIMEDOUT', 1, 'SIGTERM']);
+  assert.deepEqual([command.exit_code, command.error?.code, command.timeout_seconds, command.signal], [null, 'ETIMEDOUT', 1, 'SIGKILL']);
 }));
 
 test('a timed-out command is reported with its timeout and its sleeping grandchild is gone afterwards', {skip: needsSupervisor}, () => checkout(directory => {
