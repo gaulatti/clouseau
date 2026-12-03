@@ -322,7 +322,9 @@ function supervise([seconds, program, ...args], {spawn = cp.spawn, kill = proces
   // The watchdog learns the token and the command on its input; the gate opens once it has answered.
   const watchdog = spawn(process.execPath, [__filename, 'watch', ...io.ids], {detached: true, stdio: ['pipe', 'pipe', 'ignore']});
   watchdog.unref();
-  handoff(watchdog, `ready ${child.pid}`, {open: () => gate.end('go\n'), abort: fail});
+  // On an abort the gate shell is killed before the exit (`child.kill` never signals a pid already reaped): it holds the
+  // FIFOs' write ends, and Node's exit waits for the reads on them to end.
+  handoff(watchdog, `ready ${child.pid}`, {open: () => gate.end('go\n'), abort: error => {child.kill('SIGKILL'); fail(error);}});
   watchdog.stdin.write(`token ${token}\n`);
   const spare = [watchdog.pid];
   const known = new Map();

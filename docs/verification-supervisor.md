@@ -25,7 +25,7 @@ since the command started:
 - The command starts at a gate (a `/bin/sh` that replaces itself with the command, keeping its pid) and waits there until
   the watchdog (below) has answered that it holds the command's pid and start time. If the watchdog cannot be started,
   exits, closes its answer or cannot be written to before answering, the supervisor reports `EWATCHDOG` (status null, as
-  for a command that could not start) and exits with the gate still shut; a watchdog that never answers leaves the gate
+  for a command that could not start), kills the gate shell and exits without the gate ever opening; a watchdog that never answers leaves the gate
   shut until the limit (`ETIMEDOUT`). If the supervisor dies before opening the gate, the gate sees its pipe close and
   exits without running the command. So the command never runs without a watchdog that knows it.
 - A program that cannot be run is refused before the gate with the error `spawn` gives (`ENOENT`, or `EACCES` when it is
