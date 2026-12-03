@@ -70,13 +70,27 @@ function describeRecipe(baseBranch) {
       'Either way the review result you have now reflects the base recipe; nothing else needs to be re-run for that reason.']};
 }
 
+// The verification commands stopped at their limit, in order, at most three: their position in the run, program and limit.
+function timedOut(technical) {
+  return (technical?.commands ?? []).flatMap((command, index) => command.error?.code === 'ETIMEDOUT' ?
+    [{index, program: NAME.test(String(command.argv?.[0] ?? '')) ? command.argv[0] : null,
+      seconds: Number.isInteger(command.timeout_seconds) ? command.timeout_seconds : null}] : []).slice(0, 3);
+}
+
+function describeTimeout({index, program, seconds}) {
+  return {cause: 'verification_timed_out',
+    sentence: `verification command ${index}${program ? ` (\`${program}\`)` : ''} reached its ${seconds ? `${seconds} s ` : ''}limit and was stopped`,
+    steps: ['Run the review again when the machine is less busy; the verification outcome is recorded fresh each time.',
+      `If the command needs longer, raise its entry in \`timeout_seconds\` in \`${RECIPE}\` (at most 3600 s), in a pull request of its own.`]};
+}
+
 // All local notices for one review: `paths` are the changed paths of the snapshot.
 function localNotices({paths, technical, baseBranch}) {
-  const found = [...shadowedModules(technical).map(describeShadow), ...missingTools(technical).map(describeTool)];
+  const found = [...shadowedModules(technical).map(describeShadow), ...missingTools(technical).map(describeTool), ...timedOut(technical).map(describeTimeout)];
   if (paths.includes(RECIPE)) found.push(describeRecipe(baseBranch));
   return found;
 }
 
 const render = notice => `Local review notice (cause: \`${notice.cause}\`): ${notice.sentence}.\n\n${numbered(notice.steps)}`;
 
-module.exports = {RECIPE, INSTALL, missingTools, shadowedModules, describeShadow, describeTool, describeRecipe, localNotices, render};
+module.exports = {RECIPE, INSTALL, missingTools, shadowedModules, timedOut, describeShadow, describeTool, describeTimeout, describeRecipe, localNotices, render};

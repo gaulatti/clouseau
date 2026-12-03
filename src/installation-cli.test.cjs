@@ -3,7 +3,6 @@ const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const cp = require('node:child_process');
 const {fixture, harness} = require('../test/bootstrap-cli-fixture.cjs');
 const {git} = require('./local-git.cjs');
 const {digest} = require('./acceptance.cjs');
@@ -58,28 +57,17 @@ test('engine enrollment metadata is public, read-only and explicit about a modif
   assert.throws(() => cli.options(['installation-engine', '--identity', f.enrolled.identity_file]), /invalid command/);
 }));
 
-test('verification strips provider/write credential variables while preserving ordinary command settings', t => fixture(f => {
-  const names = ['CLOUSEAU_FIXTURE_TOKEN', 'CLOUSEAU_FIXTURE_SECRET', 'CLOUSEAU_FIXTURE_SIGNAL'];
-  const previous = Object.fromEntries(names.map(name => [name, process.env[name]]));
-  try {
-    process.env.CLOUSEAU_FIXTURE_TOKEN = 'fixture-only'; process.env.CLOUSEAU_FIXTURE_SECRET = 'fixture-only'; process.env.CLOUSEAU_FIXTURE_SIGNAL = 'ordinary';
-    let calls = 0;
-    t.mock.method(cp, 'spawnSync', (program, args, settings) => {
-      calls++; assert.equal(program, 'fixture-command'); assert.deepEqual(args, ['--fixture']);
-      assert.equal(settings.cwd, f.directory); assert.equal(settings.timeout, 500);
-      assert.equal(settings.env.CLOUSEAU_FIXTURE_SIGNAL, 'ordinary');
-      assert.deepEqual(Object.keys(settings.env).filter(name => /KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL/i.test(name)), []);
-      return {status: 0, stdout: 'fixture', stderr: ''};
-    });
-    t.mock.method(normal, 'executeVerification', ({directory, config, run}) => {
-      assert.equal(directory, f.directory); assert.deepEqual(config, f.local);
-      return run('fixture-command', ['--fixture'], {cwd: directory, timeout: 500});
-    });
-    assert.equal(cli.verification({directory: f.directory, config: f.local}).status, 0);
-    assert.equal(calls, 1);
-  } finally {
-    for (const name of names) {if (previous[name] === undefined) delete process.env[name]; else process.env[name] = previous[name];}
-  }
+test('installation verification is the local runner itself, so every command runs supervised with credentials filtered', t => fixture(f => {
+  // No injected runner: executeVerification's default is the supervised runner, and it filters the environment itself
+  // (src/verification-lifecycle.test.cjs R2-2 runs this route for real).
+  let calls = 0;
+  t.mock.method(normal, 'executeVerification', options => {
+    calls++;
+    assert.deepEqual(options, {directory: f.directory, config: f.local, log: null});
+    return {status: 0};
+  });
+  assert.equal(cli.verification({directory: f.directory, config: f.local}).status, 0);
+  assert.equal(calls, 1);
 }));
 
 test('normal CLI routes new commands while ordinary unknown or empty invocations remain explicit', () => fixture(async f => {

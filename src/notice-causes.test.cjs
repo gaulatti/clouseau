@@ -224,6 +224,22 @@ test('local review names a missing verification tool and an edited recipe, with 
   assert.deepEqual(localNotices.localNotices({paths: ['src/a.js'], technical: {}, baseBranch: 'trunk'}), []);
 });
 
+test('an unsigned local review names a timed-out command, its limit and the remedy (R2: unsigned-timeout-diagnostic)', () => {
+  const timeout = (argv, seconds) => ({argv, exit_code: null, stdout: '', stderr: '', error: {code: 'ETIMEDOUT', message: 'timed out'}, timeout_seconds: seconds});
+  const commands = [{argv: ['npm', 'ci'], exit_code: 0}, timeout(['bash', 'scripts/verify-coverage'], 300), timeout(['not a/plain name'], undefined)];
+  assert.deepEqual(localNotices.timedOut({commands}), [{index: 1, program: 'bash', seconds: 300}, {index: 2, program: null, seconds: null}]);
+  const notices = localNotices.localNotices({paths: ['src/a.js'], technical: {commands}, baseBranch: 'main'});
+  assert.deepEqual(notices.map(notice => notice.cause), ['verification_timed_out', 'verification_timed_out']);
+  const text = localNotices.render(notices[0]);
+  assert.ok(text.startsWith('Local review notice (cause: `verification_timed_out`): verification command 1 (`bash`) reached its 300 s limit'), text);
+  assert.match(text, /\n\n1\. Run the review again when the machine is less busy/);
+  assert.match(text, /\n2\. If the command needs longer, raise its entry in `timeout_seconds` in `\.clouseau-local\.json` \(at most 3600 s\)/);
+  assert.ok(localNotices.render(notices[1]).includes('verification command 2 reached its limit'));
+  assert.deepEqual(localNotices.timedOut({commands: Array.from({length: 5}, () => timeout(['a'], 1))}).length, 3);
+  assert.deepEqual(localNotices.timedOut({commands: [{error: {code: 'ETIMEDOUT'}, timeout_seconds: 5}]}), [{index: 0, program: null, seconds: 5}]);
+  for (const technical of [{}, null, {commands: [{argv: ['a'], exit_code: 1}]}]) assert.deepEqual(localNotices.timedOut(technical), []);
+});
+
 test('a directory that shadows a python module is named as such, not reported as a missing install', () => {
   const python = 'No module named coverage.__main__; \'coverage\' is a package and cannot be directly executed';
   const commands = [{argv: ['python3', '-m', 'coverage', 'run'], exit_code: 1, stdout: '', stderr: `/usr/bin/python3: ${python}`}];

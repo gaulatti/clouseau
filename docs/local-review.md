@@ -102,8 +102,8 @@ roots. Its `coverage` field is a nonempty array with at most 32 explicit parts:
 
 Only the six documented top-level fields are accepted in version 2: `version`,
 `base_branch`, `readme`, `repository_policy`, `verification`, and `coverage`, plus the documented optional fields
-(`OPTIONAL_LOCAL_KEYS` in `src/coverage-plan.cjs`): today only [`review_reuse`](#reusing-answers-in-clouseau-review-opt-in),
-which both versions accept. Every reader of the file checks against that one list: `readLocalConfig` (local review,
+(`OPTIONAL_LOCAL_KEYS` in `src/coverage-plan.cjs`): today [`review_reuse`](#reusing-answers-in-clouseau-review-opt-in),
+`review_history` and [`timeout_seconds`](#verification-command-timeouts), which both versions accept. Every reader of the file checks against that one list: `readLocalConfig` (local review,
 refresh and installation), `coverageParts` (strict in CI's attestation, lenient locally) and the coverage gate's own recipe
 reader, which `plan`, `totals-plan`, `changed-plan` and `declared-plan` use on the base branch's file in consumer CI.
 Misspelled or additional policy fields fail before local command execution and at the CI data entrypoint (the gate says
@@ -201,6 +201,29 @@ matching `KEY`, `TOKEN`, `SECRET`, `PASSWORD` or `CREDENTIAL` are removed.
 Nonsecret runtime and tooling variables remain available. Repository verification
 commands supply their own nonproduction fixture configuration. PEM private-key
 output is rejected before it can enter AI evidence.
+
+### Verification command timeouts
+
+Each verification command may run for 300 seconds. A repository whose suite takes longer on a busy workstation declares
+the time it needs in the protected recipe, as `timeout_seconds`: an object from the index of a command in `verification`
+(counting from `"0"`) to a whole number of seconds from 1 to 3600:
+
+```json
+"timeout_seconds": {"0": 1800, "1": 900}
+```
+
+A command without an entry keeps 300 seconds, as do additional checks. The file is read when the review starts: a value
+above 3600, a value that is not a whole number, or an index that is not a verification command refuses the review before
+any command runs. The declaration is part of the recipe the receipt binds.
+
+A command that reaches its limit is stopped and recorded as timed out, in ordinary local review and in initial installation
+alike (installation runs its recipe through the same runner). Where the engine carries the verification supervisor
+(`src/verification-supervisor.cjs`), the runner starts every command under it, and the supervisor also ends everything the
+command started; an engine without it stops the command itself, as before.
+
+The refusal names the command, the limit and the remedy: `<command> timed out after 300 s; raise timeout_seconds in the
+recipe or run on a quieter machine`. A review that signs nothing shows the same facts as the local notice
+`verification_timed_out` ([notices](notices.md#local-review-notices)).
 
 ### Agent-driven review inside an AI harness
 
