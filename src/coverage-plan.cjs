@@ -7,7 +7,7 @@ const {packageDirectory, validPartShape} = require('./coverage-util.cjs');
 // Version 2 accepts exactly these, and every reader of the file checks its top-level keys against V2_LOCAL_KEYS (this list;
 // never a copy). readLocalConfig validates the value of each optional field.
 const REQUIRED_LOCAL_KEYS = Object.freeze(['version', 'base_branch', 'readme', 'repository_policy', 'verification', 'coverage']);
-const OPTIONAL_LOCAL_KEYS = Object.freeze(['review_reuse', 'review_history']);
+const OPTIONAL_LOCAL_KEYS = Object.freeze(['review_reuse', 'review_history', 'timeout_seconds']);
 const V2_LOCAL_KEYS = Object.freeze([...REQUIRED_LOCAL_KEYS, ...OPTIONAL_LOCAL_KEYS]);
 
 const packageDirectoryValid = part => {try {return Boolean(packageDirectory(part));} catch {return false;}};
@@ -33,4 +33,8 @@ function coverageParts(config, {allowUnsupported = false} = {}) {
   return parts;
 }
 
-module.exports = {coverageParts, REQUIRED_LOCAL_KEYS, OPTIONAL_LOCAL_KEYS, V2_LOCAL_KEYS};
+// A verification command that declares no timeout gets the default; no declaration may exceed the ceiling.
+const DEFAULT_TIMEOUT_SECONDS = 300;
+const MAX_TIMEOUT_SECONDS = 3600;
+
+module.exports = {coverageParts, DEFAULT_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS, REQUIRED_LOCAL_KEYS, OPTIONAL_LOCAL_KEYS, V2_LOCAL_KEYS};

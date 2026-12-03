@@ -15,7 +15,7 @@ const {SOURCE, acceptsEngine} = require('./central-version.cjs');
 const {reconcile} = require('./acceptance-ledger.cjs');
 const {refresh, safePath, UNBOUNDED} = require('./acceptance-sources.cjs');
 const chunkedWiring = require('./chunked-wiring.cjs');
-const {coverageParts} = require('./coverage-plan.cjs');
+const {coverageParts, DEFAULT_TIMEOUT_SECONDS} = require('./coverage-plan.cjs');
 const {AGENTS, AwaitingAgent, SESSION_RULE, suggestSession, createExchange, respond} = require('./local-agent.cjs');
 const gate = require('./coverage-gate.cjs');
 const {defaultLog, failureReason} = require('./verification-log.cjs');
@@ -61,7 +61,16 @@ function verificationEnvironment(environment = process.env) {
   return Object.fromEntries(Object.entries(environment).filter(([name]) => !/(?:KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL)/i.test(name)));
 }
 
-function executeVerification({directory, config, additional = [], run = cp.spawnSync, log = defaultLog(run)}) {
+// The verification supervisor (src/verification-supervisor.cjs: `supervised(run, argv, seconds, settings)`, which ends
+// everything a command started) when this engine carries it; otherwise null, and the real runner is spawnSync with its own
+// timeout, which ends the command itself. A supervisor that is present but fails to load is an error, never a fallback.
+const SUPERVISOR = path.join(__dirname, 'verification-supervisor.cjs');
+function supervisor({exists = fs.existsSync, load = require} = {}) {
+  return exists(SUPERVISOR) ? load(SUPERVISOR).supervised : null;
+}
+const SUPERVISED = supervisor();
+
+function executeVerification({directory, config, additional = [], run = cp.spawnSync, log = defaultLog(run), supervise = SUPERVISED}) {
   const env = verificationEnvironment();
   const parts = coverageParts(config, {allowUnsupported: true});
   const commands = [];
@@ -80,11 +89,20 @@ function executeVerification({directory, config, additional = [], run = cp.spawn
     }
   };
   const before = parts.map(observe);
-  const execute = argv => {
+  // An additional check (`--additional-checks`) always has the default limit; its record says where it came from, so a
+  // timeout is never answered with a recipe `timeout_seconds` entry that cannot reach it.
+  const execute = (argv, seconds = DEFAULT_TIMEOUT_SECONDS, additionalCheck = false) => {
     let result;
     log?.start(argv);
-    try {result = run(argv[0], argv.slice(1), {cwd: directory, encoding: 'utf8', timeout: 300000, maxBuffer: 3000000, env}) || {status: null, error: new Error('Verification process returned no result')};}
-    catch (error) {result = {status: null, error};}
+    // The real runner goes through the supervisor when the engine carries it, so a timeout can end everything the command
+    // started (verification-supervisor.cjs). Otherwise, and for an injected runner, the runner is given the command itself and
+    // the time limit, with SIGKILL: a command that handles SIGTERM and keeps working must not hold the review past its limit.
+    const settings = {cwd: directory, encoding: 'utf8', maxBuffer: 3000000, env};
+    try {
+      result = (run === cp.spawnSync && supervise ? supervise(run, argv, seconds, settings) :
+        run(argv[0], argv.slice(1), {...settings, timeout: seconds * 1000, killSignal: 'SIGKILL'})) || {status: null, error: new Error('Verification process returned no result')};
+    } catch (error) {result = {status: null, error};}
+    const timedOut = result.error?.code === 'ETIMEDOUT';
     log?.end(argv, result);
     const stdout = result.stdout || ''; const stderr = result.stderr || '';
     // Signing material must never become model evidence, including on failure.
@@ -99,10 +117,12 @@ function executeVerification({directory, config, additional = [], run = cp.spawn
     commands.push({argv, exit_code: Number.isInteger(result.status) ? result.status : null,
       stdout_digest: digest(stdout), stderr_digest: digest(stderr), ...tail(stdout, 'stdout'), ...tail(stderr, 'stderr'),
       ...(result.error ? {error: {code: result.error.code || null, message: result.error.message}} : {}),
+      ...(timedOut ? {timeout_seconds: seconds} : {}),
+      ...(additionalCheck ? {additional_check: true} : {}),
       ...(result.signal ? {signal: result.signal} : {})});
   };
   log?.open();
-  for (const argv of config.verification) execute(argv);
+  config.verification.forEach((argv, index) => execute(argv, config.timeout_seconds?.[index]));
   const observed = parts.map(observe);
   const reports = parts.map((part, index) => ({...part, report_digest: observed[index].report_digest}));
   const fresh = observed.every((part, index) => !part.error && part.stamp !== before[index].stamp);
@@ -115,7 +135,7 @@ function executeVerification({directory, config, additional = [], run = cp.spawn
         gate.measurePlan(parts, directory);
     } catch (error) {coverageError = error.message || 'Native coverage could not be measured';}
   }
-  for (const argv of additional) execute(argv);
+  for (const argv of additional) execute(argv, DEFAULT_TIMEOUT_SECONDS, true);
   log?.close();
   if (additional.length && observed.some((part, index) => digest(part) !== digest(observe(parts[index])))) {
     throw new Error('Additional checks changed accepted coverage artifacts');
@@ -204,7 +224,7 @@ async function runReview(args, {ask = askHarness, execute = cp.execFileSync, ver
   if (additionalText.length > 8000) throw new Error('Additional local checks exceed the input budget');
   const additional = JSON.parse(additionalText);
   if (!Array.isArray(additional) || additional.length > 8) throw new Error('Additional local checks require at most eight argument arrays');
-  if (additional.length) readLocalConfig({...config, verification: additional});
+  if (additional.length) readLocalConfig({...config, verification: additional, timeout_seconds: {}});
   const requestDigest = additional.length ? digest({request, additional}) : digest(request);
   let ciConfig = null;
   if (git(directory, ['ls-tree', base, '--', '.github/clouseau.json']).trim()) {
@@ -604,4 +624,4 @@ async function main(argv, runtime = {}) {
   throw new Error(require('./cli-usage.cjs').usage());
 }
 
-module.exports = {recordedMissing, heldNotice, options, stateDirectory, initializeIdentity, verificationEnvironment, executeVerification, reviewStatus, installation, readHistory, runReview, publishReceipt, controlWarnings, main};
+module.exports = {recordedMissing, heldNotice, options, stateDirectory, initializeIdentity, verificationEnvironment, supervisor, executeVerification, reviewStatus, installation, readHistory, runReview, publishReceipt, controlWarnings, main};

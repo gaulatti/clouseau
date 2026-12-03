@@ -224,6 +224,70 @@ test('local review names a missing verification tool and an edited recipe, with 
   assert.deepEqual(localNotices.localNotices({paths: ['src/a.js'], technical: {}, baseBranch: 'trunk'}), []);
 });
 
+test('an unsigned local review names a timed-out command, its limit and the remedy (R2: unsigned-timeout-diagnostic)', () => {
+  const timeout = (argv, seconds) => ({argv, exit_code: null, stdout: '', stderr: '', error: {code: 'ETIMEDOUT', message: 'timed out'}, timeout_seconds: seconds});
+  const commands = [{argv: ['npm', 'ci'], exit_code: 0}, timeout(['bash', 'scripts/verify-coverage'], 300), timeout(['not a/plain name'], undefined)];
+  assert.deepEqual(localNotices.timedOut({commands}), [{index: 1, program: 'bash', seconds: 300}, {index: 2, program: null, seconds: null}]);
+  const notices = localNotices.localNotices({paths: ['src/a.js'], technical: {commands}, baseBranch: 'main'});
+  assert.deepEqual(notices.map(notice => notice.cause), ['verification_timed_out', 'verification_timed_out']);
+  const text = localNotices.render(notices[0]);
+  assert.ok(text.startsWith('Local review notice (cause: `verification_timed_out`): verification command 1 (`bash`) reached its 300 s limit'), text);
+  assert.match(text, /\n\n1\. Run the review again when the machine is less busy/);
+  assert.match(text, /\n2\. If the command needs longer, raise its entry in `timeout_seconds` in `\.clouseau-local\.json` \(at most 3600 s\)/);
+  assert.ok(localNotices.render(notices[1]).includes('verification command 2 reached its limit'));
+  assert.deepEqual(localNotices.timedOut({commands: Array.from({length: 5}, () => timeout(['a'], 1))}).length, 3);
+  assert.deepEqual(localNotices.timedOut({commands: [{error: {code: 'ETIMEDOUT'}, timeout_seconds: 5}]}), [{index: 0, program: null, seconds: 5}]);
+  for (const technical of [{}, null, {commands: [{argv: ['a'], exit_code: 1}]}]) assert.deepEqual(localNotices.timedOut(technical), []);
+});
+
+test('a timed-out additional check is named as one, and its remedy is not a recipe timeout_seconds entry (R1: additional-check-timeout-remedy)', () => {
+  const timeout = (argv, extra = {}) => ({argv, exit_code: null, stdout: '', stderr: '', error: {code: 'ETIMEDOUT', message: 'timed out'}, timeout_seconds: 300, ...extra});
+  // Recipe with two commands, then two operator-supplied additional checks: the second additional check times out.
+  const commands = [{argv: ['npm', 'ci'], exit_code: 0}, {argv: ['npm', 'test'], exit_code: 0},
+    {argv: ['node', 'lint.js'], exit_code: 0, additional_check: true}, timeout(['bash', 'slow-check.sh'], {additional_check: true})];
+  assert.deepEqual(localNotices.timedOut({commands}), [{index: 1, program: 'bash', seconds: 300, additional: true}]);
+  const [notice] = localNotices.localNotices({paths: ['src/a.js'], technical: {commands}, baseBranch: 'main'});
+  const text = localNotices.render(notice);
+  assert.ok(text.startsWith('Local review notice (cause: `verification_timed_out`): additional check 1 (`bash`) reached its 300 s limit'), text);
+  assert.doesNotMatch(text, /verification command 3|raise its entry/);
+  assert.match(text, /\n2\. An additional check \(`--additional-checks`\) always has 300 s; `timeout_seconds` in `\.clouseau-local\.json` applies only to the recipe's own commands\./);
+  // A recipe command keeps the recipe remedy and its recipe index.
+  const recipe = localNotices.render(localNotices.localNotices({paths: [], technical: {commands: [timeout(['a'])]}, baseBranch: 'main'})[0]);
+  assert.ok(recipe.includes('verification command 0 (`a`)') && recipe.includes('raise its entry in `timeout_seconds`'), recipe);
+});
+
+test('the timeout notice is documented for reviews that sign nothing, and a signing review as the refusal (R2: timeout-notice-signing-documentation)', () => {
+  // A signing review (enrolled identity) evaluates the attestation before any local notice and refuses on a timed-out command.
+  const attestation = require('./verification-attestation.cjs');
+  const technical = {verification_status: 'failed', coverage: {status: 'unavailable'},
+    commands: [{argv: ['bash', 'verify'], exit_code: null, error: {code: 'ETIMEDOUT', message: 'timed out'}, timeout_seconds: 300}]};
+  assert.throws(() => attestation.evaluate({directory: '/x', config: {}, ciConfig: {}, baseSha: 'a'.repeat(40), verify: () => {}, work: '/x', technical}),
+    /no receipt is signed: bash verify timed out after 300 s; raise timeout_seconds/);
+  const docs = fs.readFileSync(path.join(__dirname, '../docs/notices.md'), 'utf8');
+  const row = docs.split('\n').find(line => line.startsWith('| `verification_timed_out` |'));
+  assert.ok(row, 'docs/notices.md has the verification_timed_out row');
+  assert.doesNotMatch(row, /signed or not/);
+  assert.match(row, /a review that signs nothing/);
+  assert.match(row, /signing review .*refusal/);
+  const guide = fs.readFileSync(path.join(__dirname, '../docs/local-review.md'), 'utf8');
+  assert.match(guide, /A signing review \(an enrolled identity\) refuses with that sentence instead and shows no local notice/);
+});
+
+test('a timed-out command is diagnosed only as a timeout, while other commands keep their missing-tool notices (R1: timeout-notice-misdiagnosis)', () => {
+  const shadow = 'No module named coverage.__main__; \'coverage\' is a package and cannot be directly executed';
+  const timedOut = stderr => ({argv: ['bash', 'verify'], exit_code: null, stdout: '', stderr, error: {code: 'ETIMEDOUT', message: 'timed out'}, timeout_seconds: 300});
+  for (const stderr of ['verify: line 3: shellcheck: command not found', 'No module named pytest', shadow]) {
+    const technical = {commands: [timedOut(stderr)]};
+    assert.deepEqual(localNotices.missingTools(technical), [], stderr);
+    assert.deepEqual(localNotices.shadowedModules(technical), [], stderr);
+    assert.deepEqual(localNotices.localNotices({paths: [], technical, baseBranch: 'main'}).map(notice => notice.cause), ['verification_timed_out'], stderr);
+  }
+  // A separate command that failed with the same output still gets its own notice.
+  const commands = [{argv: ['sh', 'lint'], exit_code: 127, stdout: '', stderr: 'lint: 1: shellcheck: not found'}, timedOut('shellcheck: command not found')];
+  assert.deepEqual(localNotices.localNotices({paths: [], technical: {commands}, baseBranch: 'main'}).map(notice => notice.cause),
+    ['verification_tool_missing', 'verification_timed_out']);
+});
+
 test('a directory that shadows a python module is named as such, not reported as a missing install', () => {
   const python = 'No module named coverage.__main__; \'coverage\' is a package and cannot be directly executed';
   const commands = [{argv: ['python3', '-m', 'coverage', 'run'], exit_code: 1, stdout: '', stderr: `/usr/bin/python3: ${python}`}];
