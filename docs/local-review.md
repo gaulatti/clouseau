@@ -212,9 +212,10 @@ the time it needs in the protected recipe, as `timeout_seconds`: an object from 
 "timeout_seconds": {"0": 1800, "1": 900}
 ```
 
-A command without an entry keeps 300 seconds, as do additional checks. The file is read when the review starts: a value
-above 3600, a value that is not a whole number, or an index that is not a verification command refuses the review before
-any command runs. The declaration is part of the recipe the receipt binds.
+A command without an entry keeps 300 seconds, as do additional checks (`--additional-checks`): `timeout_seconds` indexes
+only the recipe's own commands, and an additional check is recorded with `additional_check: true`. The file is read when
+the review starts: a value above 3600, a value that is not a whole number, or an index that is not a verification command
+refuses the review before any command runs. The declaration is part of the recipe the receipt binds.
 
 A command that reaches its limit is stopped and recorded as timed out, in ordinary local review and in initial installation
 alike (installation runs its recipe through the same runner). Where the engine carries the verification supervisor
@@ -222,8 +223,11 @@ alike (installation runs its recipe through the same runner). Where the engine c
 command started; an engine without it stops the command itself, as before.
 
 The refusal names the command, the limit and the remedy: `<command> timed out after 300 s; raise timeout_seconds in the
-recipe or run on a quieter machine`. A review that signs nothing shows the same facts as the local notice
-`verification_timed_out` ([notices](notices.md#local-review-notices)).
+recipe or run on a quieter machine`, or, for an additional check, `<command> timed out after 300 s; additional checks always
+have 300 s and timeout_seconds does not apply to them: shorten or split the check, or run on a quieter machine`. A review
+that signs nothing shows the same facts as the local notice `verification_timed_out`
+([notices](notices.md#local-review-notices)), and a timed-out command gets no other notice from the output it printed
+before it was stopped.
 
 ### Agent-driven review inside an AI harness
 

@@ -19,7 +19,10 @@ const describe = command => {
   const text = command.argv.join(' ');
   const shown = text.length > 120 ? `${text.slice(0, 117)}...` : text;
   if (command.error?.code === 'ETIMEDOUT') {
-    return `${shown} timed out after ${command.timeout_seconds} s; raise timeout_seconds in the recipe or run on a quieter machine`;
+    // An additional check always has the default limit: the recipe's timeout_seconds cannot reach it.
+    return command.additional_check === true ?
+      `${shown} timed out after ${command.timeout_seconds} s; additional checks always have 300 s and timeout_seconds does not apply to them: shorten or split the check, or run on a quieter machine` :
+      `${shown} timed out after ${command.timeout_seconds} s; raise timeout_seconds in the recipe or run on a quieter machine`;
   }
   if (command.error) return `${shown} could not run (${command.error.code || command.error.message}); install the tool it needs`;
   if (command.signal) return `${shown} was stopped by ${command.signal}`;

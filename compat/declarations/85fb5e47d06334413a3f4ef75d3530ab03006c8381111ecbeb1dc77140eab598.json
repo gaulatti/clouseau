@@ -15,7 +15,7 @@
     {
       "path": "src/local-cli.cjs",
       "mode": 0,
-      "sha256": "f94e67cd6faba6c5f352bcc8d3a160db5596c5195e01847955219453e7d0e3ad"
+      "sha256": "2c7055a3fd44e39ca0573cde4b95b7c01a8f8df4b0d19f47e62bddf63b707701"
     },
     {
       "path": "src/local-git.cjs",
@@ -25,12 +25,12 @@
     {
       "path": "src/local-notices.cjs",
       "mode": 0,
-      "sha256": "c665e2c192de5a5cade46176ca83ed89cea8ef24a647103cba3782aff3382905"
+      "sha256": "c4a8fc3d8010f47320e87bba6499f27c4dbca1d7db2f426380921613fabb800b"
     },
     {
       "path": "src/verification-attestation.cjs",
       "mode": 0,
-      "sha256": "a08ff322ef3661093beb522987e43179bc63b39a57b1f40caa770b919c4226d4"
+      "sha256": "07ac556ab8e855962eb77c4dd3b16267bb7cf551fcea2b35d7da975a62784a44"
     }
   ]
 }

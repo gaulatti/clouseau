@@ -73,6 +73,16 @@ test('the refusal names the timeout and its value and no longer says to install 
       !/install the tool/.test(error.message) && /no receipt is signed/.test(error.message));
 });
 
+test('an additional check is recorded as one, and its timeout refusal does not point at the recipe (R1: additional-check-timeout-remedy)', () => checkout(directory => {
+  const run = program => program === 'c' ? injectedTimeout : pass;
+  const technical = executeVerification({directory, config: {...recipe, timeout_seconds: {1: 900}}, additional: [['c']], run, log: null});
+  assert.deepEqual(technical.commands.map(command => [command.argv[0], command.additional_check, command.timeout_seconds]),
+    [['a', undefined, undefined], ['b', undefined, undefined], ['c', true, 300]]);
+  const refusal = /c timed out after 300 s; additional checks always have 300 s and timeout_seconds does not apply to them: shorten or split the check, or run on a quieter machine/;
+  assert.throws(() => attestation.evaluate({directory: '/x', config: recipe, ciConfig: {}, baseSha: 'a'.repeat(40), verify: () => {}, work: '/x', technical}),
+    error => refusal.test(error.message) && !/raise timeout_seconds/.test(error.message));
+}));
+
 // The verification supervisor (src/verification-supervisor.cjs) is a separate change. The runner uses it when this engine carries
 // it (local-cli.cjs `supervisor()`); the tests below that need it end to end are skipped, with this reason, where it is absent.
 const SUPERVISOR = path.join(__dirname, 'verification-supervisor.cjs');

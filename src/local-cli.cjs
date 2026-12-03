@@ -89,7 +89,9 @@ function executeVerification({directory, config, additional = [], run = cp.spawn
     }
   };
   const before = parts.map(observe);
-  const execute = (argv, seconds = DEFAULT_TIMEOUT_SECONDS) => {
+  // An additional check (`--additional-checks`) always has the default limit; its record says where it came from, so a
+  // timeout is never answered with a recipe `timeout_seconds` entry that cannot reach it.
+  const execute = (argv, seconds = DEFAULT_TIMEOUT_SECONDS, additionalCheck = false) => {
     let result;
     log?.start(argv);
     // The real runner goes through the supervisor when the engine carries it, so a timeout can end everything the command
@@ -116,6 +118,7 @@ function executeVerification({directory, config, additional = [], run = cp.spawn
       stdout_digest: digest(stdout), stderr_digest: digest(stderr), ...tail(stdout, 'stdout'), ...tail(stderr, 'stderr'),
       ...(result.error ? {error: {code: result.error.code || null, message: result.error.message}} : {}),
       ...(timedOut ? {timeout_seconds: seconds} : {}),
+      ...(additionalCheck ? {additional_check: true} : {}),
       ...(result.signal ? {signal: result.signal} : {})});
   };
   log?.open();
@@ -132,7 +135,7 @@ function executeVerification({directory, config, additional = [], run = cp.spawn
         gate.measurePlan(parts, directory);
     } catch (error) {coverageError = error.message || 'Native coverage could not be measured';}
   }
-  for (const argv of additional) execute(argv);
+  for (const argv of additional) execute(argv, DEFAULT_TIMEOUT_SECONDS, true);
   log?.close();
   if (additional.length && observed.some((part, index) => digest(part) !== digest(observe(parts[index])))) {
     throw new Error('Additional checks changed accepted coverage artifacts');

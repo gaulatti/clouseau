@@ -19,6 +19,9 @@ const INSTALL = Object.freeze({
 
 const tail = command => `${command.stdout ?? ''}\n${command.stderr ?? ''}`;
 
+// A command stopped at its limit is diagnosed only as a timeout: output it printed before that is not a diagnosis.
+const timedOutCommand = command => command.error?.code === 'ETIMEDOUT';
+
 // Python's own words when `python -m X` meets a directory named X before the installed module: the directory wins.
 const SHADOW = /No module named '?[A-Za-z0-9_.]{1,40}\.__main__'?; '([A-Za-z0-9_]{1,40})' is a package and cannot be directly executed/;
 
@@ -26,7 +29,7 @@ const SHADOW = /No module named '?[A-Za-z0-9_.]{1,40}\.__main__'?; '([A-Za-z0-9_
 function shadowedModules(technical) {
   const found = [];
   for (const command of technical?.commands ?? []) {
-    const name = command.exit_code !== 0 ? SHADOW.exec(tail(command))?.[1] : null;
+    const name = command.exit_code !== 0 && !timedOutCommand(command) ? SHADOW.exec(tail(command))?.[1] : null;
     if (name) found.push(name);
   }
   return [...new Set(found)].slice(0, 3);
@@ -36,7 +39,7 @@ function shadowedModules(technical) {
 function missingTools(technical) {
   const found = [];
   for (const command of technical?.commands ?? []) {
-    if (command.exit_code !== 0 && SHADOW.test(tail(command))) continue;
+    if (timedOutCommand(command) || (command.exit_code !== 0 && SHADOW.test(tail(command)))) continue;
     const program = String(command.argv?.[0] ?? '');
     const module = /No module named '?([A-Za-z0-9_.]{1,40})/.exec(tail(command))?.[1];
     const shell = /(?:^|[\s:])([A-Za-z0-9._-]{1,40}): (?:command )?not found/m.exec(tail(command))?.[1];
@@ -70,18 +73,27 @@ function describeRecipe(baseBranch) {
       'Either way the review result you have now reflects the base recipe; nothing else needs to be re-run for that reason.']};
 }
 
-// The verification commands stopped at their limit, in order, at most three: their position in the run, program and limit.
+// The commands stopped at their limit, in order, at most three: their position (in the recipe's `verification`, or among
+// the additional checks for one marked `additional_check`), program and limit.
 function timedOut(technical) {
-  return (technical?.commands ?? []).flatMap((command, index) => command.error?.code === 'ETIMEDOUT' ?
-    [{index, program: NAME.test(String(command.argv?.[0] ?? '')) ? command.argv[0] : null,
-      seconds: Number.isInteger(command.timeout_seconds) ? command.timeout_seconds : null}] : []).slice(0, 3);
+  const counts = {recipe: 0, additional: 0};
+  return (technical?.commands ?? []).flatMap(command => {
+    const additional = command.additional_check === true;
+    const index = counts[additional ? 'additional' : 'recipe']++;
+    return timedOutCommand(command) ? [{index, program: NAME.test(String(command.argv?.[0] ?? '')) ? command.argv[0] : null,
+      seconds: Number.isInteger(command.timeout_seconds) ? command.timeout_seconds : null, ...(additional ? {additional} : {})}] : [];
+  }).slice(0, 3);
 }
 
-function describeTimeout({index, program, seconds}) {
+// Only a recipe command has a `timeout_seconds` entry; an additional check always has the default.
+function describeTimeout({index, program, seconds, additional = false}) {
   return {cause: 'verification_timed_out',
-    sentence: `verification command ${index}${program ? ` (\`${program}\`)` : ''} reached its ${seconds ? `${seconds} s ` : ''}limit and was stopped`,
+    sentence: `${additional ? 'additional check' : 'verification command'} ${index}${program ? ` (\`${program}\`)` : ''} reached its ${seconds ? `${seconds} s ` : ''}limit and was stopped`,
     steps: ['Run the review again when the machine is less busy; the verification outcome is recorded fresh each time.',
-      `If the command needs longer, raise its entry in \`timeout_seconds\` in \`${RECIPE}\` (at most 3600 s), in a pull request of its own.`]};
+      additional ?
+        `An additional check (\`--additional-checks\`) always has 300 s; \`timeout_seconds\` in \`${RECIPE}\` applies only to the recipe's own commands. ` +
+          `If the check needs longer, shorten or split it, or add it to the recipe's \`verification\` with its own \`timeout_seconds\` entry, in a pull request of its own.` :
+        `If the command needs longer, raise its entry in \`timeout_seconds\` in \`${RECIPE}\` (at most 3600 s), in a pull request of its own.`]};
 }
 
 // All local notices for one review: `paths` are the changed paths of the snapshot.
