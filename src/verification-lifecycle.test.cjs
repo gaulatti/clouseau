@@ -138,6 +138,61 @@ test('G3: a review group killed the moment the command exists, before the superv
     } finally {try {process.kill(-child.pid, 'SIGKILL');} catch {/* already gone */}}
   }));
 
+// The supervisor in a process of its own, with a spawn that starts `watchdog` (a stand-in [file, args]) in place of the real
+// watchdog, or the real one when it is null; `kill` (source of a function) replaces the supervisor's own kills when given.
+function startup(directory, verification, seconds, {watchdog = null, kill = null} = {}) {
+  const script = `const cp = require('node:child_process'); const fs = require('node:fs');` +
+    `require(${JSON.stringify(SUPERVISOR)}).supervise([${JSON.stringify(String(seconds))}, ...${JSON.stringify(verification)}], {spawn: (file, args, options) => {` +
+    `const stand = ${JSON.stringify(watchdog)}; const child = args[1] === 'watch' && stand ? cp.spawn(stand[0], stand.slice(1), options) : cp.spawn(file, args, options);` +
+    `if (args[1] === 'watch') fs.writeFileSync('watchdog.pid', String(child.pid || 0)); return child;}` +
+    `${kill ? `, kill: ${kill}` : ''}});`;
+  const result = cp.spawnSync(process.execPath, ['-e', script], {cwd: directory, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe', 'pipe'], timeout: 60000});
+  return {status: result.status, signal: result.signal, report: result.output[3] ? JSON.parse(result.output[3]) : null};
+}
+
+test('G3: the command stays at its gate unless the watchdog answers that it holds it: a watchdog that exits, cannot start or never answers leaves the command unrun',
+  {skip}, () => checkout(async directory => {
+    const verification = ['sh', '-c', 'echo $$ > leader.pid; echo ran > ran.txt'];
+    for (const [watchdog, seconds, code] of [
+      // Exits at once without answering (its input closes before, or as, the supervisor writes the command's identity).
+      [[process.execPath, '-e', ''], 30, 'EWATCHDOG'],
+      // Cannot be started at all.
+      [['/clouseau-missing/node'], 30, 'EWATCHDOG'],
+      // Keeps running, reads what it is told, and never answers: the limit ends the run with the gate still shut.
+      [[process.execPath, '-e', 'process.stdin.resume()'], 2, 'ETIMEDOUT'],
+    ]) {
+      const outcome = startup(directory, verification, seconds, {watchdog});
+      assert.equal(outcome.report?.code, code, `${watchdog.join(' ')}: ${JSON.stringify(outcome)}`);
+      if (code === 'EWATCHDOG') {
+        assert.equal(outcome.status, 127);
+        assert.match(outcome.report.message, /^the watchdog did not take over cleanup: /);
+      }
+      assert.equal(fs.existsSync(path.join(directory, 'ran.txt')), false, `${watchdog.join(' ')}: the command ran without a watchdog that holds it`);
+      assert.equal(readPid(directory, 'leader.pid'), null);
+    }
+  }));
+
+test('G3: a sweep never selects the watchdog: a supervisor killed in the middle of its sweep leaves the watchdog to finish it',
+  {skip}, () => checkout(async directory => {
+    // A command that keeps running past its 2 s limit, with a descendant in a session of its own that carries the token.
+    const verification = [process.execPath, '-e', `const c = require('node:child_process').spawn(${JSON.stringify(process.execPath)},` +
+      ` ['-e', 'setInterval(() => {}, 1000)'], {detached: true, stdio: 'ignore'}); require('node:fs').writeFileSync('escaped.pid', String(c.pid));` +
+      ' c.unref(); setInterval(() => {}, 1000);'];
+    // The supervisor's kills are recorded, and it SIGKILLs itself just before it would signal the escaped descendant.
+    const kill = `(pid, signal) => {` +
+      `if (pid === Number(fs.readFileSync('escaped.pid', 'utf8'))) {fs.writeFileSync('interrupted', ''); process.kill(process.pid, 'SIGKILL');}` +
+      `fs.appendFileSync('kills', pid + '\\n'); process.kill(pid, signal);}`;
+    const outcome = startup(directory, verification, 2, {kill});
+    assert.equal(outcome.signal, 'SIGKILL', JSON.stringify(outcome));
+    assert.equal(fs.existsSync(path.join(directory, 'interrupted')), true, 'the sweep was not interrupted');
+    const watchdog = readPid(directory, 'watchdog.pid');
+    const kills = fs.readFileSync(path.join(directory, 'kills'), 'utf8').split('\n').filter(Boolean).map(Number);
+    assert.equal(kills.some(pid => Math.abs(pid) === watchdog), false, `the supervisor signalled its watchdog ${watchdog}: ${kills}`);
+    const escaped = readPid(directory, 'escaped.pid');
+    assert.equal(await until(() => !alive(escaped), 5000), true, `the escaped descendant ${escaped} outlived the interrupted sweep`);
+    assert.equal(await until(() => !alive(watchdog), 5000), true, 'the watchdog did not finish');
+  }));
+
 test('G4: a forwarded signal is followed by SIGKILL after a bounded grace, and an interrupted command leaves nothing behind',
   {skip}, () => checkout(async directory => {
     const stubborn = review(directory, ['sh', '-c',

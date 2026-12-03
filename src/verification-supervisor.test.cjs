@@ -9,7 +9,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const cp = require('node:child_process');
-const {supervised, signalGroup, processes, track, related, holders, fifoHolders, fifo, channels, sweep, forward, unavailable, watch} = require('./verification-supervisor.cjs');
+const {supervised, signalGroup, processes, track, related, holders, fifoHolders, fifo, channels, sweep, forward, unavailable, interpreter, handoff, watch} = require('./verification-supervisor.cjs');
+const {EventEmitter} = require('node:events');
 
 const alive = pid => {try {process.kill(pid, 0); return true;} catch {return false;}};
 
@@ -41,6 +42,13 @@ test('a command that ends on its own, by status or by signal, or never starts, g
   assert.deepEqual(...both(['sh', '-c', 'kill -9 $$']));
   const missing = command(directory, ['clouseau-no-such-tool']);
   assert.deepEqual([missing.status, missing.error.code], [null, 'ENOENT']);
+  // An executable script whose interpreter is missing: spawnSync's own ENOENT, not the gate shell's failed exec.
+  fs.writeFileSync(path.join(directory, 'lost'), '#!/clouseau-missing/interpreter\necho ran > ran.txt\n', {mode: 0o755});
+  const launch = argv => [cp.spawnSync(argv[0], argv.slice(1), settings(directory)), command(directory, argv)].map(result => [result.status, result.signal, result.error?.code]);
+  const [directLost, throughLost] = launch(['./lost']);
+  assert.deepEqual(throughLost, directLost);
+  assert.deepEqual(throughLost, [null, null, 'ENOENT']);
+  assert.equal(fs.existsSync(path.join(directory, 'ran.txt')), false);
 }));
 
 test('a timed-out command is reported as ETIMEDOUT within its limit, and its sleeping grandchild is gone afterwards', {skip: process.platform === 'win32'}, () => checkout(directory => {
@@ -157,6 +165,34 @@ test('a program that cannot be run is refused before the gate with the error spa
   assert.equal(code('tool', {PATH: ''}), null, 'an empty PATH entry is the working directory');
   assert.equal(unavailable('nothing/here', {}, directory).message, 'spawn nothing/here ENOENT');
   assert.equal(code(path.join(directory, 'plain', 'below'), {}), 'ENOENT');
+
+  // The interpreter a `#!` line names, as execve checks it: missing (ENOENT), not an executable file (EACCES), relative to
+  // the working directory, after optional blanks; a file without a `#!` line, or with an empty one, is left to the exec.
+  const script = (name, text) => fs.writeFileSync(path.join(directory, name), text, {mode: 0o755});
+  script('lost', '#!/clouseau-missing/interpreter\n');
+  script('denied', `#!${path.join(directory, 'plain')}\n`);
+  script('nested', '#! \t./folder -x\n');
+  script('relative', '#!./tool\n');
+  script('bare', 'echo bare\n');
+  script('empty', '#!\n');
+  assert.equal(code('./lost', {}), 'ENOENT');
+  assert.equal(code('lost', {PATH: directory}), 'ENOENT');
+  assert.equal(code('./denied', {}), 'EACCES');
+  assert.equal(code('./nested', {}), 'EACCES');
+  assert.equal(code('./relative', {}), null);
+  assert.equal(code('./bare', {}), null);
+  assert.equal(code('./empty', {}), null);
+  assert.equal(unavailable('./lost', {}, directory).message, 'spawn ./lost ENOENT');
+  // As execvp does, the search goes on past a candidate whose interpreter is missing, and an EACCES one is remembered.
+  const later = path.join(directory, 'later');
+  fs.mkdirSync(later);
+  fs.writeFileSync(path.join(later, 'lost'), '#!/bin/sh\n', {mode: 0o755});
+  assert.equal(code('lost', {PATH: `${directory}:${later}`}), null);
+  fs.writeFileSync(path.join(later, 'denied'), '#!/clouseau-missing/interpreter\n', {mode: 0o755});
+  assert.equal(code('denied', {PATH: `${directory}:${later}`}), 'EACCES');
+  // A file that cannot be read (an execute-only binary) is left to the exec.
+  assert.equal(interpreter(path.join(directory, 'lost'), directory, {read: () => {throw Object.assign(new Error('denied'), {code: 'EACCES'});}}), null);
+  assert.equal(interpreter(path.join(directory, 'lost'), directory), 'ENOENT');
 }));
 
 test('holders are the other processes on the far end of the given descriptors', () => {
@@ -249,6 +285,10 @@ test('a sweep kills the group while it is the command\'s, what it found and what
   kills.length = 0;
   sweep(50, 'tok', {kill, find: () => ({pids: [], group: false})});
   assert.deepEqual(kills, []);
+  // The watchdog (spared) is never signalled, whatever finds or holds it.
+  kills.length = 0;
+  sweep(50, 'tok', {kill, spare: [60], find: () => ({pids: [60, 50], group: true}), holding: () => [60]});
+  assert.deepEqual(kills, [[-50, 'SIGKILL'], [50, 'SIGKILL']]);
 });
 
 test('a forwarded signal goes to the group while it is the command\'s', () => {
@@ -258,23 +298,59 @@ test('a forwarded signal goes to the group while it is the command\'s', () => {
   assert.deepEqual(sent, [[-50, 'SIGINT']]);
 });
 
-test('the watchdog kills only when the supervisor went away without saying it was done, with what the supervisor told it', () => {
-  const {EventEmitter} = require('node:events');
-  for (const [args, chunks, expected] of [
-    [['tok'], ['12 Wed', ' Dec  2 14:03:11 2026\n', 'leader 12\n', 'do', 'ne\n'], null],
-    // The supervisor died before naming the command: its gate never opened, and there is no group to signal.
-    [['tok'], [], [null, 'tok', [], []]],
-    [['tok'], ['done'], null],
-    // No process holds a FIFO with this made-up identity (and where there is no /proc, nobody is found).
-    [['tok', '0:1'], ['12 500\nleader 12\n13 501\nnoise\npartial'], [12, 'tok', [[12, '500'], [13, '501']], []]],
+test('the watchdog answers once it holds the command, and kills only when the supervisor went away without saying it was done, with what the supervisor told it', () => {
+  for (const [ids, chunks, answers, expected] of [
+    // The answer waits for the whole "leader" line ("leader 1" could still become "leader 12").
+    [[], ['token tok\n12 Wed', ' Dec  2 14:03:11 2026\nleader 1', '2\n', 'do', 'ne\n'], ['ready 12\n'], null],
+    // The supervisor died before telling it anything: the gate never opened, and there is no token or group.
+    [[], [], [], [null, null, [], []]],
+    [[], ['done'], [], null],
+    // No process holds a FIFO with this made-up identity (and where there is no /proc, nobody is found). One answer only.
+    [['0:1'], ['token tok\n12 500\nleader 12\n13 501\nnoise\npartial', '\nleader 12\n'], ['ready 12\n'], [12, 'tok', [[12, '500'], [13, '501']], []]],
   ]) {
     const input = new EventEmitter();
+    const output = Object.assign(new EventEmitter(), {written: [], write(text) {this.written.push(text);}});
     const ended = []; const exits = [];
-    watch(args, {input, end: (pgid, token, {known, holding}) => ended.push([pgid, token, [...known], holding()]),
+    watch(ids, {input, output, end: (pgid, token, {known, holding}) => ended.push([pgid, token, [...known], holding()]),
       exit: code => exits.push(code)});
     for (const chunk of chunks) input.emit('data', Buffer.from(chunk));
+    // A supervisor that stopped reading the answer does not stop the watchdog.
+    output.emit('error', Object.assign(new Error('write EPIPE'), {code: 'EPIPE'}));
     input.emit('end');
-    assert.deepEqual([ended, exits], [expected ? [expected] : [], [0]]);
+    assert.deepEqual([output.written, ended, exits], [answers, expected ? [expected] : [], [0]]);
+  }
+});
+
+test('the gate opens only on the watchdog\'s answer for this command, and any failure before it aborts with the gate shut', () => {
+  const fake = () => {
+    const watchdog = new EventEmitter();
+    watchdog.stdin = new EventEmitter();
+    watchdog.stdout = Object.assign(new EventEmitter(), {destroyed: 0, destroy() {this.destroyed++;}});
+    const calls = [];
+    handoff(watchdog, 'ready 12', {open: () => calls.push('open'), abort: error => calls.push([error.code, error.message])});
+    return {watchdog, calls};
+  };
+  const answered = fake();
+  for (const chunk of ['rea', 'dy 12\n']) answered.watchdog.stdout.emit('data', Buffer.from(chunk));
+  // After the answer, nothing the watchdog does reopens or aborts the start.
+  answered.watchdog.emit('exit', 0, null);
+  answered.watchdog.emit('error', new Error('kill ESRCH'));
+  answered.watchdog.stdin.emit('error', new Error('write EPIPE'));
+  answered.watchdog.stdout.emit('end');
+  assert.deepEqual([answered.calls, answered.watchdog.stdout.destroyed], [['open'], 1]);
+  const why = 'the watchdog did not take over cleanup: ';
+  for (const [act, cause] of [
+    [watchdog => watchdog.emit('error', new Error('spawn /clouseau-missing/node ENOENT')), 'spawn /clouseau-missing/node ENOENT'],
+    [watchdog => watchdog.emit('exit', 1, null), 'it exited'],
+    [watchdog => watchdog.stdin.emit('error', new Error('write EPIPE')), 'write EPIPE'],
+    [watchdog => watchdog.stdout.emit('end'), 'it closed its answer'],
+    // An answer for another command, or a partial one, is no answer.
+    [watchdog => {watchdog.stdout.emit('data', Buffer.from('ready 123\nready 12')); watchdog.stdout.emit('end');}, 'it closed its answer'],
+  ]) {
+    const failed = fake();
+    act(failed.watchdog);
+    failed.watchdog.emit('exit', 1, null);
+    assert.deepEqual([failed.calls, failed.watchdog.stdout.destroyed], [[['EWATCHDOG', why + cause]], 1]);
   }
 });
 
@@ -327,8 +403,17 @@ async function signalsAndOrphans(directory, processes) {
   assert.equal(await settle(() => !alive(pidIn(directory, 'leader.pid')), 5000), true, 'the command outlived its review');
 }
 
-test('a supervisor finishes as the command did even when its watchdog is already gone', {skip: process.platform === 'win32'}, () => checkout(directory => {
-  assert.equal(command(directory, ['sh', '-c', 'sleep 1; pkill -9 -f "verification-supervisor.cjs watch ${CLOUSEAU_VERIFICATION_RUN##*,}"; sleep 0.5; exit 5']).status, 5);
+test('a supervisor finishes as the command did when someone else killed its watchdog, and the watchdog\'s arguments never carry the token', {skip: process.platform === 'win32'}, () => checkout(directory => {
+  // The supervisor in a process of its own, with a spawn that records the watchdog's pid and arguments.
+  const script = `const cp = require('node:child_process'); const fs = require('node:fs'); require(${JSON.stringify(supervisorPath)}).supervise(['30', 'sh', '-c',` +
+    ` 'echo "\${CLOUSEAU_VERIFICATION_RUN##*,}" > token; sleep 1; kill -9 "$(cat watchdog.pid)"; sleep 0.5; exit 5'], {spawn: (file, args, options) => {` +
+    ` const child = cp.spawn(file, args, options); if (args[1] === 'watch') {fs.writeFileSync('watchdog.pid', String(child.pid)); fs.writeFileSync('watchdog.args', args.join(' '));} return child;}});`;
+  const result = cp.spawnSync(process.execPath, ['-e', script], {cwd: directory, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe', 'pipe'], timeout: 30000});
+  assert.equal(result.status, 5);
+  const token = fs.readFileSync(path.join(directory, 'token'), 'utf8').trim();
+  assert.match(token, /^[0-9a-f]{32}$/);
+  assert.equal(fs.readFileSync(path.join(directory, 'watchdog.args'), 'utf8').includes(token), false);
+  assert.equal(alive(pidIn(directory, 'watchdog.pid')), false);
 }));
 
 test('a gate shell that cannot start is reported as the error that kept the command from starting', {skip: process.platform === 'win32'}, () => checkout(directory => {

@@ -22,11 +22,17 @@ since the command started:
   descendants that leave the group (`setsid`, `setpgid`, a daemonizing test server) can still be found. On macOS, `ps`
   cannot show the environment of protected system binaries; on Linux a process whose environment cannot be read (a
   non-dumpable one, for example) is unmarked but still identified by its pid and start time.
-- The supervisor starts its watchdog (below) before the command, and the command waits at a gate (a `/bin/sh` that
-  replaces itself with the command, keeping its pid) until the watchdog knows its pid and start time. If the supervisor
-  dies before opening the gate, the gate sees its pipe close and exits without running the command. A program that cannot
-  be run is refused before the gate with the error `spawn` gives (`ENOENT`, or `EACCES` when it is not an executable
-  file), found in `PATH` as `execvp` does.
+- The command starts at a gate (a `/bin/sh` that replaces itself with the command, keeping its pid) and waits there until
+  the watchdog (below) has answered that it holds the command's pid and start time. If the watchdog cannot be started,
+  exits, closes its answer or cannot be written to before answering, the supervisor reports `EWATCHDOG` (status null, as
+  for a command that could not start) and exits with the gate still shut; a watchdog that never answers leaves the gate
+  shut until the limit (`ETIMEDOUT`). If the supervisor dies before opening the gate, the gate sees its pipe close and
+  exits without running the command. So the command never runs without a watchdog that knows it.
+- A program that cannot be run is refused before the gate with the error `spawn` gives (`ENOENT`, or `EACCES` when it is
+  not an executable file), found in `PATH` as `execvp` does. That includes an executable script whose `#!` line names an
+  interpreter that does not exist (`ENOENT`) or is not an executable file (`EACCES`): once the gate has opened, a failed
+  exec would only show as the gate shell's exit status. An interpreter that is itself a script is not followed, so a
+  missing interpreter one level further down shows as the shell's exit status rather than `ENOENT`.
 - Every 250 ms the supervisor reads the process table and remembers each descendant of the command by pid and start time.
   A descendant it has seen stays known after its parent exits and it is reparented, whatever its group or environment;
   the start time keeps a later process that reuses the pid from being mistaken for it.
@@ -49,8 +55,10 @@ since the command started:
 - `SIGINT`, `SIGTERM` and `SIGHUP` are forwarded to the group and followed by `SIGKILL` after 5 seconds.
 - If the review goes away, killed alone or with its whole process group, the command goes too: the supervisor notices it
   has a new parent, and a detached watchdog kills the command if the supervisor itself dies without finishing, at any
-  point after the command exists. The supervisor tells the watchdog the command's pid, every descendant it has seen and
-  the identity of the FIFOs. The review also bounds the
+  point after the command exists. The supervisor tells the watchdog the command's token, its pid, every descendant it has
+  seen and the identity of the FIFOs on the watchdog's input, never in its arguments, so no look for the token can take
+  the watchdog for one of the command's processes, and every sweep spares the watchdog's pid: a supervisor killed in the
+  middle of its own sweep leaves the watchdog to finish it. The review also bounds the
   supervisor, at the command's limit plus 30 seconds.
 
 What stays bounded: the review always returns within the command's limit, or within the limit plus 30 seconds if the

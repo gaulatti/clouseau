@@ -9,12 +9,15 @@
 // namespace or a delegated cgroup; macOS has no equivalent at all. The review stays bounded in every case: it returns within
 // the limit, or the limit plus 30 s if the supervisor hangs.
 //
-// `supervised` starts this file as a child of the review. The child (the supervisor) first starts a detached watchdog,
-// outside both the review's process group and the command's, then starts the command as the leader of a new process group
-// and marks the command's environment with a token of its own, so that descendants which leave the group (`setsid`,
-// `setpgid`, a daemonizing test server) can still be found. The command is held at a gate until the watchdog has been told
-// its pid and start time: if the supervisor dies before that, the gate sees its end of the gate pipe close and exits
-// without running the command, so no command ever runs without a watchdog that knows it. The supervisor also reads the
+// `supervised` starts this file as a child of the review. The child (the supervisor) starts the command as the leader of a
+// new process group, held at a gate, and marks the command's environment with a token of its own, so that descendants which
+// leave the group (`setsid`, `setpgid`, a daemonizing test server) can still be found. It then starts a detached watchdog,
+// outside both the review's process group and the command's, and tells it the token, the command's pid and its start time
+// on the watchdog's input (never in its arguments, so no look for the token can take the watchdog for the command's, and no
+// sweep ever signals it). The gate opens only once the watchdog has answered that it holds the command's identity: if the
+// watchdog cannot start, exits, or cannot be told, the supervisor reports that and exits with the gate shut, and if the
+// supervisor dies before opening the gate, the gate sees its end of the gate pipe close and exits without running the
+// command. So no command ever runs without a watchdog that knows it. The supervisor also reads the
 // process table every 250 ms and remembers every descendant of the command by pid and start time, so one that loses its
 // parent stays known (and a later process that reuses its pid is never mistaken for it). The command's pid and group are
 // signalled only while they are still the command's: once the command has exited, a live process with its pid is another
@@ -28,8 +31,8 @@
 // followed by SIGKILL after a short grace. The watchdog does the same kill if the supervisor itself dies without finishing,
 // for example when the review's whole group is SIGKILLed; the supervisor tells it the command's pid, every descendant it has
 // seen and the identity of the FIFOs. What the supervisor cannot say on the
-// copied streams, an error that kept the command from starting or the timeout, it writes as JSON on descriptor 3, after the
-// kill.
+// copied streams, an error that kept the command from starting (a watchdog that did not take over included) or the timeout,
+// it writes as JSON on descriptor 3, after the kill.
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -208,12 +211,13 @@ function channels({platform = process.platform, make = fifo} = {}) {
 }
 
 // Kills the process group led by `leader` while it is still the command's, every process that `find` relates to it (see
-// `related`), and every process `holding` names, repeating while new ones appear. The table is read before the first kill,
-// while the leader's descendants still have it as their parent.
-function sweep(leader, token, {holding = () => [], known = new Map(), kill = process.kill, find = related} = {}) {
+// `related`), and every process `holding` names, repeating while new ones appear; never a pid in `spare` (the watchdog,
+// which must outlive a sweep the supervisor does not finish). The table is read before the first kill, while the leader's
+// descendants still have it as their parent.
+function sweep(leader, token, {holding = () => [], known = new Map(), kill = process.kill, find = related, spare = []} = {}) {
   for (let pass = 0; pass < SWEEP_PASSES; pass++) {
     const {pids, group} = find(token, leader, {known});
-    const targets = [...new Set(pids.concat(holding()))];
+    const targets = [...new Set(pids.concat(holding()))].filter(pid => !spare.includes(pid));
     if (group) signalGroup(leader, 'SIGKILL', kill);
     for (const pid of targets) try {kill(pid, 'SIGKILL');} catch {/* already gone */}
     if (!targets.some(pid => pid !== leader)) return;
@@ -225,20 +229,70 @@ function forward(leader, signal, token, {known = new Map(), kill = process.kill,
   if (find(token, leader, {known}).group) signalGroup(leader, signal, kill);
 }
 
-// The error spawning `program` would give when it cannot be run, found before the command is started behind the gate: as
-// execvp does, a name with a slash is taken as it is and any other is searched for in `PATH`; ENOENT when no candidate
-// exists, EACCES when one exists that is not an executable file. Null when it can be run.
+// The error spawning `program` would give when it cannot be run, found before the command is started behind the gate (the
+// gate's shell would report a failed exec only as its own exit status): as execvp does, a name with a slash is taken as it
+// is and any other is searched for in `PATH`, going on past a candidate that cannot be run; ENOENT when no candidate
+// exists or the interpreter its `#!` line names does not (see `interpreter`), EACCES when one exists that is not an
+// executable file or names such an interpreter. Null when it can be run.
 function unavailable(program, {PATH = '/usr/bin:/bin'} = {}, directory = process.cwd()) {
   let code = 'ENOENT';
   for (const prefix of program.includes('/') ? [''] : PATH.split(':')) {
     const candidate = path.resolve(directory, prefix, program);
     try {
       fs.accessSync(candidate, X_OK);
-      if (fs.statSync(candidate).isFile()) return null;
-      code = 'EACCES';
+      const refused = fs.statSync(candidate).isFile() ? interpreter(candidate, directory) : 'EACCES';
+      if (!refused) return null;
+      if (refused === 'EACCES') code = 'EACCES';
     } catch (error) {if (error.code === 'EACCES') code = 'EACCES';}
   }
   return Object.assign(new Error(`spawn ${program} ${code}`), {code});
+}
+
+// The first bytes of `file`, as many as the kernel reads for a `#!` line.
+function head(file) {
+  const fd = fs.openSync(file, O_RDONLY);
+  try {
+    const buffer = Buffer.alloc(256);
+    return buffer.toString('latin1', 0, fs.readSync(fd, buffer, 0, buffer.length, 0));
+  } finally {fs.closeSync(fd);}
+}
+
+// The error execve gives for the executable `file` because of the interpreter its `#!` line names: ENOENT when that
+// interpreter does not exist, EACCES when it is not an executable file. Null when it has no `#!` line, cannot be read (an
+// execute-only binary), or names an interpreter that can be run; an interpreter that is itself a script is not followed.
+function interpreter(file, directory, {read = head} = {}) {
+  let line;
+  try {line = read(file);} catch {return null;}
+  const named = /^#![ \t]*([^ \t\n\0]+)/.exec(line);
+  if (!named) return null;
+  const target = path.resolve(directory, named[1]);
+  try {
+    fs.accessSync(target, X_OK);
+    return fs.statSync(target).isFile() ? null : 'EACCES';
+  } catch (error) {return error.code === 'EACCES' ? 'EACCES' : 'ENOENT';}
+}
+
+// Opens the gate (`open`) once the watchdog answers `expected`, which it does once it holds the command's identity. A
+// failure before that (the watchdog cannot be started, exits, closes its answer, or its input cannot be written) calls
+// `abort` instead, with an EWATCHDOG error, and the gate stays shut. Whatever happens after the answer is ignored here.
+function handoff(watchdog, expected, {open, abort}) {
+  let settled = false;
+  let heard = '';
+  const settle = cause => {
+    if (settled) return;
+    settled = true;
+    watchdog.stdout.destroy();
+    if (cause) abort(Object.assign(new Error(`the watchdog did not take over cleanup: ${cause.message}`), {code: 'EWATCHDOG'}));
+    else open();
+  };
+  watchdog.on('error', settle);
+  watchdog.on('exit', () => settle(new Error('it exited')));
+  watchdog.stdin.on('error', settle);
+  watchdog.stdout.on('data', chunk => {
+    heard += chunk;
+    if (heard.startsWith(`${expected}\n`)) settle(null);
+  });
+  watchdog.stdout.on('end', () => settle(new Error('it closed its answer')));
 }
 
 // Writes all of `chunk`, or drops it when the review no longer reads.
@@ -248,7 +302,7 @@ function copy(fd, chunk) {
   } catch {/* the review stopped reading; the command still runs to its end or its limit */}
 }
 
-function supervise([seconds, program, ...args], {spawn = cp.spawn} = {}) {
+function supervise([seconds, program, ...args], {spawn = cp.spawn, kill = process.kill} = {}) {
   const report = error => {
     try {fs.writeSync(REPORT, JSON.stringify({code: error.code, message: error.message}));} catch {/* nobody reads the report */}
   };
@@ -260,35 +314,37 @@ function supervise([seconds, program, ...args], {spawn = cp.spawn} = {}) {
   const parent = process.ppid;
   const io = channels();
   const ignore = () => {/* the other end is gone; the supervisor still kills on every path */};
-  // The watchdog exists before the command does.
-  const watchdog = spawn(process.execPath, [__filename, 'watch', token, ...io.ids], {detached: true, stdio: ['pipe', 'ignore', 'ignore']});
-  watchdog.stdin.on('error', ignore);
-  watchdog.unref();
   const child = spawn(SHELL, ['-c', GATE, program, ...args], {detached: true, stdio: [...io.stdio, 'pipe'], env});
   child.on('error', fail);
   if (!child.pid) return;
   const gate = child.stdio[3];
   gate.on('error', ignore);
+  // The watchdog learns the token and the command on its input; the gate opens once it has answered.
+  const watchdog = spawn(process.execPath, [__filename, 'watch', ...io.ids], {detached: true, stdio: ['pipe', 'pipe', 'ignore']});
+  watchdog.unref();
+  handoff(watchdog, `ready ${child.pid}`, {open: () => gate.end('go\n'), abort: fail});
+  watchdog.stdin.write(`token ${token}\n`);
+  const spare = [watchdog.pid];
   const known = new Map();
   // Signals are forwarded from the moment the command exists.
   let grace = null;
   for (const signal of FORWARDED) {
     process.on(signal, () => {
-      forward(child.pid, signal, token, {known});
+      forward(child.pid, signal, token, {known, kill});
       grace ??= setTimeout(() => stop(), KILL_GRACE_MS);
     });
   }
   const follow = root => {for (const {pid, start} of track(root, known)) watchdog.stdin.write(`${pid} ${start}\n`);};
-  // The command's identity is recorded while it waits at the gate, and the gate opens once the watchdog has it.
+  // The command's identity is recorded while it waits at the gate, and the gate opens once the watchdog has answered for it.
   follow(child.pid);
-  watchdog.stdin.write(`leader ${child.pid}\n`, () => gate.end('go\n'));
+  watchdog.stdin.write(`leader ${child.pid}\n`);
   const streams = io.streams(child);
   streams[0].on('data', chunk => copy(1, chunk));
   streams[1].on('data', chunk => copy(2, chunk));
   const tracking = setInterval(() => follow(null), TRACK_MS);
   const stop = () => {
     follow(null);
-    sweep(child.pid, token, {known, holding: () => io.holders(child)});
+    sweep(child.pid, token, {known, holding: () => io.holders(child), kill, spare});
     for (const stream of streams) stream.destroy();
   };
   const orphaned = setInterval(() => {if (process.ppid !== parent) stop();}, PARENT_POLL_MS);
@@ -306,7 +362,7 @@ function supervise([seconds, program, ...args], {spawn = cp.spawn} = {}) {
     clearInterval(orphaned);
     clearInterval(tracking);
     // Whatever the command left behind, in its group, carrying its token or seen as its descendant, ends with it.
-    sweep(child.pid, token, {known});
+    sweep(child.pid, token, {known, kill, spare});
     const [status, signal] = outcome;
     watchdog.stdin.end('done\n', () => {
       if (signal) {
@@ -319,16 +375,28 @@ function supervise([seconds, program, ...args], {spawn = cp.spawn} = {}) {
   child.on('exit', (...result) => {outcome = result; over();});
 }
 
-// The watchdog: when the supervisor's pipe closes without `done`, the supervisor died before finishing, so the command
-// group (named by a "leader pid" line) while it is still the command's, every process carrying the token, every descendant
-// the supervisor reported (as "pid start" lines, the command first) that is still that process, and every holder of the
-// FIFOs `ids` are killed. A supervisor that died before naming the command never opened its gate, so the command never ran.
-function watch([token, ...ids], {input = process.stdin, end = sweep, exit = process.exit} = {}) {
+// The watchdog: once the supervisor has named the command (a "leader pid" line), it answers "ready pid" on `output`, and
+// only then does the supervisor open the command's gate. When the supervisor's pipe closes without `done`, the supervisor
+// died before finishing, so the command group while it is still the command's, every process carrying the token (a
+// "token" line), every descendant the supervisor reported (as "pid start" lines, the command first) that is still that
+// process, and every holder of the FIFOs `ids` are killed. A supervisor that died before the answer never opened its gate,
+// so the command never ran.
+function watch(ids, {input = process.stdin, output = process.stdout, end = sweep, exit = process.exit} = {}) {
   let received = '';
-  input.on('data', chunk => {received += chunk;});
+  let answered = false;
+  output.on('error', () => {/* the supervisor is gone; its input ends too, and that decides */});
+  input.on('data', chunk => {
+    received += chunk;
+    const named = /^leader (\d+)\n/m.exec(received);
+    if (named && !answered) {
+      answered = true;
+      output.write(`ready ${named[1]}\n`);
+    }
+  });
   input.on('end', () => {
     const lines = received.split('\n');
     if (!lines.includes('done')) {
+      const token = lines.map(line => /^token (\S+)$/.exec(line)).find(Boolean)?.[1] ?? null;
       const leader = lines.map(line => /^leader (\d+)$/.exec(line)).find(Boolean);
       const known = new Map(lines.flatMap(line => {
         const fields = /^(\d+) (.+)$/.exec(line);
@@ -359,4 +427,4 @@ if (require.main === module) {
 }
 
 module.exports = {supervised, supervise, signalGroup, processes, track, related, holders, fifoHolders, fifo, channels, sweep, forward,
-  unavailable, watch, MARK, KILL_GRACE_MS, TRACK_MS};
+  unavailable, interpreter, handoff, watch, MARK, KILL_GRACE_MS, TRACK_MS};
