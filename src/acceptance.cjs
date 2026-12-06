@@ -569,6 +569,8 @@ function validateCompleteness(report, snapshot, evidence, citations) {
       `changed source cannot be excluded: ${named(snapshot.sources[item.source].path)} has content, so mark it inspected and cite a quote from it`);
   }
   for (const item of manifest.dependencies) {
+    // A directory dependency may be written with trailing slashes; it names the same tree.
+    if (typeof item.path === 'string' && /[^/]\/+$/.test(item.path)) item.path = item.path.replace(/\/+$/, '');
     requireThat(typeof item.path === 'string' && item.path.length > 0 && item.path.length < 500 &&
       !item.path.startsWith('/') && !item.path.includes('\0') && !item.path.includes('\\') && !item.path.split('/').some(part => !part || ['.', '..', '.git'].includes(part)),
       'unsafe dependency path');
