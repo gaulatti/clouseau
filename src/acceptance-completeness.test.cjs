@@ -68,6 +68,9 @@ test('dependency exclusions are explicit and material paths cannot be invented o
     f.report.coverage.dependencies[0].path = path;
     assert.throws(() => validateReport(f.report, f.snapshot), /dependency path/);
   }
+  f.report.coverage.dependencies[0].path = 'generated/';
+  assert.equal(validateReport(f.report, f.snapshot).decision, 'auto_approve');
+  assert.equal(f.report.coverage.dependencies[0].path, 'generated');
   f.report.coverage.dependencies[0].path = 'generated/catalog.json';
   f.report.coverage.dependencies.push(f.report.coverage.dependencies[0]);
   assert.throws(() => validateReport(f.report, f.snapshot), /dependency inventory/);
