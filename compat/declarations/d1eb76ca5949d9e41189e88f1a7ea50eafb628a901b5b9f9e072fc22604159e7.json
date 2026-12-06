@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "decision": "compatible",
+  "changes": [
+    {
+      "path": "src/acceptance.cjs",
+      "mode": 0,
+      "sha256": "40bdf3197aeb7a1a97f6f6c446dc0879e083589867a5e3db9ad99a29024f0516"
+    }
+  ]
+}
