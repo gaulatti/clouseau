@@ -11,7 +11,7 @@
     ["src/acceptance-rubrics.cjs",0,"9ff9f5b82e68e2a1f46e6181e7d7b99f90f5b43a580a298e0c5e6f6ef74d2246"],
     ["src/acceptance-schema.cjs",0,"a7a2503b603a04de26254b6785d655bcd1c6f8f7a176b1d3b68ca65c4421038b"],
     ["src/acceptance-sources.cjs",0,"c2f67e263513c6c6f44554985417e7bc54199eb2dca9c6f7122d37547897ef36"],
-    ["src/acceptance.cjs",0,"8c630549f2c7604108137dffa7ce6f3f127d57cf85e121b6e2d4f1d5e2b370e6"],
+    ["src/acceptance.cjs",0,"40bdf3197aeb7a1a97f6f6c446dc0879e083589867a5e3db9ad99a29024f0516"],
     ["src/base-reconcile.cjs",0,"37f9d96108286158d9e058784c5a185bb511ca428bcea07f44150316a848d3b4"],
     ["src/branch-conflict.cjs",0,"a6cf605c2ee8b064258dc702ca565e906a679cde9ef630384215bae167ec7dc4"],
     ["src/branch-update.cjs",0,"3c868ebfdce53bfddbd205e735e1e8f00e86a98e9c48983250d64695a8c87b1f"],

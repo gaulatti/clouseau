@@ -1,5 +1,7 @@
 {
   "version": 1,
-  "current": "948abdd5758b132f14326480b0c2f29adcd866ef74aca54bc295f2f8c3db3976",
-  "compatible": []
+  "current": "854cf3b93b78c254f74cc819c0f39791d72e8b09006834ea7b5b5d3ec13d96e5",
+  "compatible": [
+    "948abdd5758b132f14326480b0c2f29adcd866ef74aca54bc295f2f8c3db3976"
+  ]
 }
