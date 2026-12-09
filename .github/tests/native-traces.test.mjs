@@ -52,6 +52,12 @@ test('the upload retains whole same-run traces without new permissions or replac
   assert.equal(verify.steps.at(-1), upload);
 });
 
+test('the resolve action keeps its engine handoff artifact for one day', () => {
+  const action = parse(readFileSync(new URL('../../scripts/resolve/action.yml', import.meta.url), 'utf8'));
+  const handoff = action.runs.steps.find(step => step.uses?.startsWith('actions/upload-artifact@'));
+  assert.equal(handoff.with['retention-days'], 1);
+});
+
 test('hosted archive execution uses the retained-report script while every independent native gate remains', () => {
   const archived = verify.steps.find(step => step.name === 'Test distributable action without Git metadata');
   assert.equal(archived.run, './scripts/verify-archive'); assert.equal(archived.shell, 'bash');

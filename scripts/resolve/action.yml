@@ -60,3 +60,4 @@ runs:
         name: clouseau-engine-${{ github.run_id }}-${{ github.run_attempt }}
         path: work/clouseau-engine.json
         if-no-files-found: error
+        retention-days: 1
