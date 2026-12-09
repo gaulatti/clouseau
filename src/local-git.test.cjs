@@ -108,7 +108,7 @@ test('config command, report and policy boundaries fail before execution', () =>
   }
   fs.writeFileSync(path.join(f.directory, 'src/handler.js'), 'x'.repeat(300001));
   git(f.directory, ['add', '.']); git(f.directory, ['commit', '-qm', 'test: oversized fixture']);
-  assert.throws(() => collectLocal({...f, request: 'a', technical: {}}), /oversized/);
+  assert.throws(() => collectLocal({...f, request: 'a', technical: {}}), /Binary or oversized local evidence/);
 }));
 
 module.exports = {repository};
@@ -124,10 +124,42 @@ test('local evidence can inspect the frozen public engine without a consumer CI 
   await assert.rejects(missing.addSources(['.clouseau-ci/src/config.cjs']), /Frozen reviewer identity/);
   const read = fs.readFileSync;
   for (const content of ['binary\0source', 'x'.repeat(300001)]) {
+    const unreadable = collectLocal({directory: f.directory, base: f.base, request: 'Inspect.', technical: {}, reviewerSha: 'e'.repeat(40)});
     t.mock.method(fs, 'readFileSync', (filename, ...args) => filename === path.join(__dirname, 'config.cjs') ? Buffer.from(content) : read(filename, ...args));
-    await assert.rejects(collected.addSources(['.clouseau-ci/src/config.cjs']), /Binary or oversized engine/);
+    await unreadable.addSources(['.clouseau-ci/src/config.cjs']);
     t.mock.restoreAll();
+    assert.deepEqual(unreadable.snapshot.omitted_sources, [{path: '.clouseau-ci/src/config.cjs', reason: UNAVAILABLE}]);
+    assert.ok(!Object.values(unreadable.snapshot.sources).some(item => item.path === '.clouseau-ci/src/config.cjs'));
   }
+}));
+
+const UNAVAILABLE = 'not available as complete text within the evidence budget';
+
+for (const [name, content] of [['a 300,001-byte file', 'x'.repeat(300001)], ['a file containing a NUL byte', 'binary\0source']]) {
+  test(`a requested source that is ${name} is recorded as omitted and the rest of the request is still read`, () => repository(async f => {
+    const {snapshot, addSources} = collectLocal({...f, request: 'Reject missing input.', technical: {}});
+    assert.ok(!snapshot.paths.includes('vendor.js'));
+    await addSources(['vendor.js', 'test/handler.test.js']);
+    assert.deepEqual(snapshot.omitted_sources, [{path: 'vendor.js', reason: UNAVAILABLE}]);
+    assert.ok(!Object.values(snapshot.sources).some(source => source.path === 'vendor.js'));
+    assert.ok(snapshot.sources[`${snapshot.head_sha}:test/handler.test.js`]);
+    await assert.rejects(addSources(['../outside']), /Unsafe local evidence path/);
+  }, directory => fs.writeFileSync(path.join(directory, 'vendor.js'), content)));
+}
+
+test('a requested historical engine file over the read buffer is recorded as omitted, not a raw ENOBUFS', () => repository(async f => {
+  const engine = engineRepository();
+  try {
+    fs.writeFileSync(path.join(engine.root, 'large.cjs'), 'x'.repeat(300001));
+    const historical = engine.commit('historical engine');
+    fs.writeFileSync(path.join(engine.root, 'large.cjs'), 'small now');
+    const current = engine.commit('current engine');
+    const {snapshot, addSources} = collectLocal({directory: f.directory, base: f.base, request: 'Inspect.', technical: {fixture_only: true}, reviewerSha: current, engineRoot: engine.root});
+    const requested = `.clouseau-ci/large.cjs@${historical}`;
+    await addSources([requested]);
+    assert.deepEqual(snapshot.omitted_sources, [{path: requested, reason: UNAVAILABLE}]);
+    assert.ok(!Object.keys(snapshot.sources).some(id => id.includes('large.cjs')));
+  } finally { fs.rmSync(engine.root, {recursive: true, force: true}); }
 }));
 
 test('a requested engine file the checkout lacks is an omitted source only from the expected engine checkout', t => repository(async f => {

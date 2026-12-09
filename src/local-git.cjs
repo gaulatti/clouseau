@@ -112,7 +112,7 @@ function collectLocal({directory, base, request, technical, ciConfig = null, rev
     if (snapshot.sources[id]) return id;
     if (!git(directory, ['ls-tree', ref, '--', filename]).trim()) throw new SourceNotFound(filename);
     const content = read('show', `${ref}:${filename}`);
-    if (content.includes('\0') || (!unbounded && Buffer.byteLength(content) > FILE_LIMIT)) throw new Error('Binary or oversized local evidence');
+    if (content.includes('\0') || (!unbounded && Buffer.byteLength(content) > FILE_LIMIT)) throw Object.assign(new Error('Binary or oversized local evidence'), {unavailable: true});
     const contract = (ref === baseSha || (installation && ref === head)) && [config.readme, config.repository_policy].includes(filename);
     snapshot.sources[id] = {path: filename, ref, authority: contract ? 'trusted' : 'untrusted',
       kind: contract ? 'contract' : 'source', content};
@@ -187,8 +187,11 @@ function collectLocal({directory, base, request, technical, ciConfig = null, rev
       let id;
       try { id = source(filename, head); } catch (error) {
         // A frozen-engine path (`.clouseau-ci/...`) the engine revision never had is absent the same way.
-        if (!(error instanceof SourceNotFound) && error.code !== 'ENGINE_PATH_ABSENT') throw error;
-        omitSource(snapshot, filename, error instanceof SourceNotFound ? 'not found at the head revision' : 'not found at the engine revision');
+        // A binary or oversized one is omitted with the hosted review's reason (acceptance-sources.cjs `readOptional`).
+        const reason = error instanceof SourceNotFound ? 'not found at the head revision' : error.code === 'ENGINE_PATH_ABSENT' ? 'not found at the engine revision' :
+          error.unavailable ? 'not available as complete text within the evidence budget' : null;
+        if (!reason) throw error;
+        omitSource(snapshot, filename, reason);
         continue;
       }
       // A requested source that would take the evidence past its budget is omitted with the hosted review's reason, by the

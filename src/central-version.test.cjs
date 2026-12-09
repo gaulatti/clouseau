@@ -344,6 +344,19 @@ test('a workflow that follows main seeds the engine and the bootstrap itself, on
   }
 });
 
+test('a historical engine file over the read buffer is flagged unavailable, and any other read failure is surfaced unchanged', t => {
+  let failure = Object.assign(new Error('spawnSync git ENOBUFS'), {code: 'ENOBUFS'});
+  t.mock.method(cp, 'execFileSync', (program, args) => {
+    if (args.includes('-t')) return 'blob\n';
+    if (args.includes('show')) throw failure;
+    return Buffer.alloc(0);
+  });
+  const read = () => readEngineEvidence(`.clouseau-ci/src/policy.cjs@${first}`, second, '/fixture');
+  assert.throws(read, error => error.unavailable === true && error.code === undefined && error.message === 'Binary or oversized engine evidence');
+  failure = Object.assign(new Error('git exploded'), {code: 'EIO'});
+  assert.throws(read, error => error === failure && error.unavailable === undefined);
+});
+
 test('an unexpected Git failure while reading historical engine evidence is surfaced unchanged, never read as an absent path', t => {
   const failures = [Object.assign(new Error('git failed'), {stderr: 'fatal: unable to read object database'}), new Error('spawn git ENOENT')];
   for (const failure of failures) {

@@ -102,6 +102,9 @@ function committedKind(root, ref, relative) {
   }
 }
 
+// Flagged like the hosted review's unreadable sources (acceptance-sources.cjs `fetchText`), so a requested one is omitted.
+const engineUnavailable = () => Object.assign(new Error('Binary or oversized engine evidence'), {unavailable: true});
+
 function readEngineEvidence(filename, reviewerSha, root = path.join(__dirname, '..')) {
   const {relative, ref} = engineEvidence(filename, reviewerSha);
   let bytes;
@@ -123,10 +126,14 @@ function readEngineEvidence(filename, reviewerSha, root = path.join(__dirname, '
     const kind = committedKind(root, ref, relative);
     if (!kind) throw engineAbsent(relative, ref);
     if (kind !== 'blob') throw new Error('Engine evidence must be a file');
-    bytes = cp.execFileSync('git', ['-C', root, 'show', `${ref}:${relative}`], {maxBuffer: 300000});
+    try {bytes = cp.execFileSync('git', ['-C', root, 'show', `${ref}:${relative}`], {maxBuffer: 300000});}
+    catch (error) {
+      if (error.code === 'ENOBUFS') throw engineUnavailable();
+      throw error;
+    }
   }
   const content = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true}).decode(bytes);
-  if (content.includes('\0') || bytes.length > 300000) throw new Error('Binary or oversized engine evidence');
+  if (content.includes('\0') || bytes.length > 300000) throw engineUnavailable();
   return content;
 }
 
