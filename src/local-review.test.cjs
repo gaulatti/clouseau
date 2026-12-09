@@ -2,7 +2,7 @@
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const {fixture} = require('../test/local-review-fixture.cjs');
-const {localReview, localEvidence, localDrafts} = require('./local-review.cjs');
+const {localReview, localEvidence, localDrafts, investigate} = require('./local-review.cjs');
 const {refresh, readSource} = require('./acceptance-sources.cjs');
 const {FACTORS} = require('./acceptance.cjs');
 const {materialize} = require('./acceptance-review.cjs');
@@ -280,4 +280,69 @@ test('a bounded seed cannot approve when a requested immutable engine dependency
     throw new Error('Frozen engine dependency unavailable; material context is incomplete');
   }}), /material context is incomplete/);
   assert.equal(requests, 1); assert.equal(grades, 0);
+});
+
+// The examiner's first draft holds one finding; `revise` edits the raw answer it gives next, against that draft.
+async function secondDraft(revise) {
+  const f = await fixture();
+  const ask = withFinding(f);
+  const run = (drafts, answer) => investigate({snapshot: f.snapshot, role: 'examiner', drafts, usage: [], ask: async task => {
+    const response = await answer(task);
+    task.check(response.value);
+    return response;
+  }});
+  const first = await run([], ask);
+  const report = await run([first], async task => {
+    const response = await ask(task);
+    revise(response.value.report);
+    return response;
+  });
+  return {first, report};
+}
+
+const cited = (report, ids) => ids.map(id => {
+  const {source, start, end, quote} = report.evidence.find(entry => entry.id === id);
+  return {source, start, end, quote};
+});
+
+function assertCarried(first, report) {
+  const [original] = first.findings;
+  assert.equal(report.findings.length, 1);
+  const [carried] = report.findings;
+  assert.equal(carried.id, original.id);
+  assert.equal(carried.cause, original.cause);
+  assert.equal(carried.obligation, original.obligation);
+  assert.equal(carried.path, original.path);
+  assert.deepEqual(cited(report, carried.evidence), cited(first, original.evidence));
+}
+
+test('a local draft finding restated with a different cause is carried forward with its original evidence', async () => {
+  const {first, report} = await secondDraft(answer => {answer.findings[0].cause = 'Reworded fixture cause.';});
+  assertCarried(first, report);
+});
+
+test('a local draft finding dropped without a resolution is carried forward', async () => {
+  const {first, report} = await secondDraft(answer => {answer.findings = [];});
+  assertCarried(first, report);
+});
+
+test('a local draft finding resolved with current-source counterevidence is not carried forward', async () => {
+  let resolution;
+  const {report} = await secondDraft(answer => {
+    resolution = {id: answer.findings[0].id, state: 'dismissed', reason: 'Current source contradicts the fixture concern.',
+      evidence: answer.findings[0].evidence};
+    answer.findings = [];
+    answer.resolutions = [resolution];
+  });
+  assert.deepEqual(report.findings, []);
+  assert.equal(report.resolutions.length, 1);
+  assert.equal(report.resolutions[0].id, resolution.id);
+  assert.equal(report.resolutions[0].reason, resolution.reason);
+});
+
+test('carrying local draft findings forward does not accept a citation of an unknown proof', async () => {
+  await assert.rejects(secondDraft(answer => {
+    answer.findings[0].cause = 'Reworded fixture cause.';
+    answer.findings[0].evidence = ['proof-999-1'];
+  }), /Unknown controller-supplied source proof/);
 });

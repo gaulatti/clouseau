@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "decision": "compatible",
+  "changes": [
+    {
+      "path": "src/acceptance-review.cjs",
+      "mode": 0,
+      "sha256": "7545d7196e653eabbcc034e4968ec164a0b2ee16d085b1335cdb49bb5e7c72e2"
+    },
+    {
+      "path": "src/local-review.cjs",
+      "mode": 0,
+      "sha256": "576c5d194f4a5f9f625ce020fc15e58d80c7b7de7eb5a1e96eafb30d21bd84aa"
+    }
+  ]
+}

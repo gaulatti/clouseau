@@ -385,4 +385,4 @@ async function reviewChange(options) {
   return gradeInvestigations({...options, investigation});
 }
 
-module.exports = {template, modelTemplate, modelEvidence, canonicalReferences, materialize, validationSnapshot, validateInspection, inspect, combine, investigateChange, gradeInvestigations, reviewChange, changedAnchor};
+module.exports = {template, modelTemplate, modelEvidence, canonicalReferences, materialize, carryForward, validationSnapshot, validateInspection, inspect, combine, investigateChange, gradeInvestigations, reviewChange, changedAnchor};

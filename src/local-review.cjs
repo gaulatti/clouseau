@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {digest, validateReport} = require('./acceptance.cjs');
 const {schemas} = require('./acceptance-schema.cjs');
-const {modelEvidence, modelTemplate, materialize, validateInspection, combine} = require('./acceptance-review.cjs');
+const {modelEvidence, modelTemplate, materialize, carryForward, validateInspection, combine} = require('./acceptance-review.cjs');
 const {locations, packetFor, grade} = require('./acceptance-grading.cjs');
 const {RUBRICS} = require('./acceptance-rubrics.cjs');
 
@@ -52,6 +52,7 @@ function checkInvestigation(value, snapshot, drafts) {
   }
   if (value.kind !== 'report' || value.request_sources.length) throw new Error('Invalid local investigation response');
   const completed = materialize(value.report, snapshot);
+  carryForward(completed, drafts);
   validateInspection(completed, snapshot, drafts);
   return completed;
 }
