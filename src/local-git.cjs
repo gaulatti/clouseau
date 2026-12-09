@@ -44,6 +44,16 @@ function readLocalConfig(value) {
   if (Object.hasOwn(value, 'review_history') && value.review_history !== 'pull_request') {
     throw new Error('Invalid local-only Clouseau configuration: review_history must be "pull_request" when set');
   }
+  // Opt-in: a longer limit than the default for single recipe commands, keyed by the command's index in `verification`.
+  if (Object.hasOwn(value, 'timeout_seconds')) {
+    const limits = value.timeout_seconds;
+    const fail = reason => {throw new Error(`Invalid local-only Clouseau configuration: timeout_seconds ${reason}`);};
+    if (!limits || typeof limits !== 'object' || Array.isArray(limits)) fail('must be an object');
+    for (const [index, seconds] of Object.entries(limits)) {
+      if (!/^(0|[1-9][0-9]*)$/.test(index) || Number(index) >= value.verification.length) fail('keys must be indexes of verification commands');
+      if (!Number.isInteger(seconds) || seconds < 1 || seconds > 3600) fail('values must be whole seconds from 1 to 3600');
+    }
+  }
   return value;
 }
 

@@ -77,6 +77,34 @@ The accepted base supplies the recipe; a change cannot weaken its own checks.
 The source checkout must be committed and clean before review. Verification
 artifacts should use the repository's established ignored output locations.
 
+### Longer verification time limits (opt-in)
+
+Each verification command may run for 300 seconds. When a command of the recipe needs longer, declare its limit in the
+optional top-level `timeout_seconds` object, which both versions accept:
+
+```json
+{
+  "version": 1,
+  "base_branch": "main",
+  "readme": "README.md",
+  "repository_policy": "AGENTS.md",
+  "verification": [["npm", "run", "test:coverage"], ["npm", "run", "typecheck"]],
+  "timeout_seconds": {"0": 900},
+  "coverage": {
+    "format": "istanbul",
+    "report": "coverage/coverage-final.json",
+    "source_directory": "src"
+  }
+}
+```
+
+Each key is the zero-based index of a command in `verification`, written as a decimal string, and each value is a whole
+number of seconds from 1 to 3600. Here the first command may run for 900 seconds and the second keeps 300. Anything else
+is refused with `Invalid local-only Clouseau configuration: timeout_seconds ...`. Checks added with `--additional-checks`
+always keep 300 seconds. Like the rest of the file, the field is read from the accepted base, so a change cannot raise its
+own limits. An engine that predates the field ignores it in a version 1 recipe and keeps 300 seconds, but refuses it as an
+unknown field in a version 2 recipe.
+
 ### Multiple native coverage artifacts
 
 Version 2 keeps separate native reports for applications with multiple source
@@ -102,7 +130,8 @@ roots. Its `coverage` field is a nonempty array with at most 32 explicit parts:
 
 Only the six documented top-level fields are accepted in version 2: `version`,
 `base_branch`, `readme`, `repository_policy`, `verification`, and `coverage`, plus the documented optional fields
-(`OPTIONAL_LOCAL_KEYS` in `src/coverage-plan.cjs`): today only [`review_reuse`](#reusing-answers-in-clouseau-review-opt-in),
+(`OPTIONAL_LOCAL_KEYS` in `src/coverage-plan.cjs`): [`review_reuse`](#reusing-answers-in-clouseau-review-opt-in),
+[`review_history`](review-history.md) and [`timeout_seconds`](#longer-verification-time-limits-opt-in),
 which both versions accept. Every reader of the file checks against that one list: `readLocalConfig` (local review,
 refresh and installation), `coverageParts` (strict in CI's attestation, lenient locally) and the coverage gate's own recipe
 reader, which `plan`, `totals-plan`, `changed-plan` and `declared-plan` use on the base branch's file in consumer CI.

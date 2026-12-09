@@ -405,6 +405,44 @@ test('unregistered local signing and source changes stop before any receipt can 
 });
 
 
+test('a declared recipe timeout applies to that command only; other commands and additional checks keep 300 seconds', () => repository(f => {
+  const accepted = JSON.parse(git(f.directory, ['show', `${f.base}:.clouseau-local.json`]));
+  const config = {...accepted, verification: [['first'], ['second']]};
+  const observe = recipe => {
+    const calls = [];
+    const result = executeVerification({directory: f.directory, config: recipe, additional: [['extra']], log: null,
+      run: (program, argv, settings) => {calls.push([program, settings]); return {status: 0};}});
+    return {calls, result};
+  };
+  const declared = observe({...config, timeout_seconds: {'0': 900}});
+  assert.deepEqual(declared.calls.map(([program, settings]) => [program, settings.timeout]),
+    [['first', 900000], ['second', 300000], ['extra', 300000]]);
+  const plain = observe(config);
+  for (const [, {env, ...settings}] of plain.calls) {
+    assert.deepEqual(settings, {cwd: f.directory, encoding: 'utf8', timeout: 300000, maxBuffer: 3000000});
+    assert.ok(env);
+  }
+  assert.equal(plain.result.local_config_digest, digest(config));
+  assert.notEqual(declared.result.local_config_digest, plain.result.local_config_digest);
+}));
+
+test('additional checks are accepted beside a recipe timeout keyed past their own count', () => repository(async f => {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'clouseau-timeout-fixture-'));
+  try {
+    const request = path.join(state, 'requirement.txt'); fs.writeFileSync(request, 'Reject missing input.');
+    const plan = path.join(state, 'checks.json'); fs.writeFileSync(plan, JSON.stringify([['node', '--version']]));
+    fs.writeFileSync(path.join(f.directory, 'coverage.json'), JSON.stringify(nativeFixture(f.directory)));
+    const result = await runReview({directory: f.directory, base: f.base, 'request-file': request, 'additional-checks': plan},
+      {state, ask: fakeHarness(), installed: fixtureInstallation});
+    const record = JSON.parse(fs.readFileSync(result.record));
+    assert.equal(JSON.parse(record.snapshot.sources.verification.content).commands.length, 3);
+  } finally {fs.rmSync(state, {recursive: true, force: true});}
+}, directory => {
+  const recipe = path.join(directory, '.clouseau-local.json');
+  fs.writeFileSync(recipe, JSON.stringify({...JSON.parse(fs.readFileSync(recipe, 'utf8')),
+    verification: [['node', '--version'], ['node', '--version']], timeout_seconds: {'1': 900}}));
+}));
+
 test('operator additional checks execute after the accepted recipe and cannot rewrite coverage evidence', () => repository(async f => {
   const state = fs.mkdtempSync(path.join(os.tmpdir(), 'clouseau-additional-fixture-'));
   try {

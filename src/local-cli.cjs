@@ -80,10 +80,10 @@ function executeVerification({directory, config, additional = [], run = cp.spawn
     }
   };
   const before = parts.map(observe);
-  const execute = argv => {
+  const execute = (argv, seconds = 300) => {
     let result;
     log?.start(argv);
-    try {result = run(argv[0], argv.slice(1), {cwd: directory, encoding: 'utf8', timeout: 300000, maxBuffer: 3000000, env}) || {status: null, error: new Error('Verification process returned no result')};}
+    try {result = run(argv[0], argv.slice(1), {cwd: directory, encoding: 'utf8', timeout: seconds * 1000, maxBuffer: 3000000, env}) || {status: null, error: new Error('Verification process returned no result')};}
     catch (error) {result = {status: null, error};}
     log?.end(argv, result);
     const stdout = result.stdout || ''; const stderr = result.stderr || '';
@@ -102,7 +102,7 @@ function executeVerification({directory, config, additional = [], run = cp.spawn
       ...(result.signal ? {signal: result.signal} : {})});
   };
   log?.open();
-  for (const argv of config.verification) execute(argv);
+  for (const [index, argv] of config.verification.entries()) execute(argv, config.timeout_seconds?.[index]);
   const observed = parts.map(observe);
   const reports = parts.map((part, index) => ({...part, report_digest: observed[index].report_digest}));
   const fresh = observed.every((part, index) => !part.error && part.stamp !== before[index].stamp);
@@ -204,7 +204,9 @@ async function runReview(args, {ask = askHarness, execute = cp.execFileSync, ver
   if (additionalText.length > 8000) throw new Error('Additional local checks exceed the input budget');
   const additional = JSON.parse(additionalText);
   if (!Array.isArray(additional) || additional.length > 8) throw new Error('Additional local checks require at most eight argument arrays');
-  if (additional.length) readLocalConfig({...config, verification: additional});
+  // The recipe's timeouts are keyed to its own commands; additional checks keep the default.
+  const {timeout_seconds: _recipeTimeouts, ...untimed} = config;
+  if (additional.length) readLocalConfig({...untimed, verification: additional});
   const requestDigest = additional.length ? digest({request, additional}) : digest(request);
   let ciConfig = null;
   if (git(directory, ['ls-tree', base, '--', '.github/clouseau.json']).trim()) {
