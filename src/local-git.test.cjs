@@ -489,3 +489,75 @@ test('a current-engine seed path the commit has but a sparse checkout lacks fail
       error => error.code !== 'ENGINE_PATH_ABSENT' && /Engine file src\/policy\.cjs is in .* but missing from the checkout/.test(error.message));
   } finally { fs.rmSync(engine.root, {recursive: true, force: true}); }
 }));
+
+// ---- Unavailable requested sources (clouseau#275): binary or oversized is omitted as the hosted review omits it.
+
+const UNAVAILABLE = 'not available as complete text within the evidence budget';
+
+test('a requested binary or oversized file is recorded as omitted and the other requested sources are still read', () => repository(async f => {
+  const {snapshot, addSources} = collectLocal({...f, request: 'Reject missing input.', technical: {}});
+  // 2,000,001 bytes is also past the git output buffer, so the read itself fails with ENOBUFS.
+  await addSources(['large.txt', 'nul.bin', 'huge.txt', 'README.md']);
+  assert.deepEqual(snapshot.omitted_sources, ['large.txt', 'nul.bin', 'huge.txt'].map(filename => ({path: filename, reason: UNAVAILABLE})));
+  assert.ok(!Object.values(snapshot.sources).some(source => ['large.txt', 'nul.bin', 'huge.txt'].includes(source.path)));
+  assert.ok(snapshot.sources[`${snapshot.head_sha}:README.md`]);
+  await assert.rejects(addSources(['../outside']), /Unsafe local evidence path/);
+}, directory => {
+  fs.writeFileSync(path.join(directory, 'large.txt'), 'x'.repeat(300001));
+  fs.writeFileSync(path.join(directory, 'nul.bin'), 'binary\0source');
+  fs.writeFileSync(path.join(directory, 'huge.txt'), 'x'.repeat(2000001));
+}));
+
+test('an unbounded collection omits a requested file containing NUL', () => repository(async f => {
+  const {snapshot, addSources} = collectLocal({...f, request: 'a', technical: {}, unbounded: true});
+  await addSources(['nul.bin']);
+  assert.deepEqual(snapshot.omitted_sources, [{path: 'nul.bin', reason: UNAVAILABLE}]);
+}, directory => fs.writeFileSync(path.join(directory, 'nul.bin'), 'binary\0source')));
+
+test('a changed file over the file limit still fails collection, including past the git output buffer', () => repository(f => {
+  for (const size of [300001, 2000001]) {
+    fs.writeFileSync(path.join(f.directory, 'src/handler.js'), 'x'.repeat(size));
+    git(f.directory, ['commit', '-qam', `test: ${size} byte change`]);
+    // The patch of the larger file overflows before its source is read.
+    assert.throws(() => collectLocal({...f, request: 'a', technical: {}}), size === 300001 ? /Binary or oversized local evidence/ : /ENOBUFS/);
+  }
+}));
+
+test('a git failure while reading a requested source propagates out of addSources', t => repository(async f => {
+  const {snapshot, addSources} = collectLocal({...f, request: 'a', technical: {}});
+  const cp = require('node:child_process');
+  const real = cp.execFileSync;
+  t.mock.method(cp, 'execFileSync', (command, args, options) => {
+    if (args.includes('show') && String(args.at(-1)).endsWith(':AGENTS.md.copy')) throw Object.assign(new Error('git exploded'), {code: 'EIO'});
+    return real(command, args, options);
+  });
+  try { await assert.rejects(addSources(['AGENTS.md.copy']), /git exploded/); } finally { t.mock.restoreAll(); }
+  assert.equal(snapshot.omitted_sources, undefined);
+}, directory => fs.writeFileSync(path.join(directory, 'AGENTS.md.copy'), 'text')));
+
+test('a requested engine file over the limit at a pinned revision maps ENOBUFS to an omitted source; other errors propagate', t => repository(async f => {
+  const engine = engineRepository();
+  try {
+    fs.writeFileSync(path.join(engine.root, 'large.cjs'), 'x'.repeat(300001));
+    fs.writeFileSync(path.join(engine.root, 'small.cjs'), 'small');
+    const historical = engine.commit('historical engine');
+    fs.writeFileSync(path.join(engine.root, 'small.cjs'), 'small, current');
+    const current = engine.commit('current engine');
+    const {snapshot, addSources} = collectLocal({directory: f.directory, base: f.base, request: 'Inspect.', technical: {fixture_only: true}, reviewerSha: current, engineRoot: engine.root});
+    const large = `.clouseau-ci/large.cjs@${historical}`;
+    const {readEngineEvidence} = require('./central-version.cjs');
+    assert.throws(() => readEngineEvidence(large, current, engine.root),
+      error => error.unavailable === true && error.code === undefined && error.message === 'Binary or oversized engine evidence');
+    await addSources([large]);
+    assert.deepEqual(snapshot.omitted_sources, [{path: large, reason: UNAVAILABLE}]);
+    assert.ok(!snapshot.sources[`engine:${historical}:large.cjs`]);
+    const cp = require('node:child_process');
+    const real = cp.execFileSync;
+    t.mock.method(cp, 'execFileSync', (command, args, options) => {
+      if (args.includes('show') && args.at(-1) === `${historical}:small.cjs`) throw Object.assign(new Error('git exploded'), {code: 'EIO'});
+      return real(command, args, options);
+    });
+    try { await assert.rejects(addSources([`.clouseau-ci/small.cjs@${historical}`]), /git exploded/); } finally { t.mock.restoreAll(); }
+    assert.equal(snapshot.omitted_sources.length, 1);
+  } finally { fs.rmSync(engine.root, {recursive: true, force: true}); }
+}));
