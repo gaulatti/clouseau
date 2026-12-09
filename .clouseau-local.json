@@ -3,6 +3,7 @@
   "base_branch": "main",
   "readme": "README.md",
   "repository_policy": ".github/clouseau.md",
+  "timeout_seconds": {"0": 900, "1": 900},
   "verification": [
     ["bash", "scripts/verify-coverage"],
     ["bash", "scripts/verify-archive"],
