@@ -2,7 +2,6 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const cp = require('node:child_process');
 const {digest} = require('./acceptance.cjs');
 const {git, collectLocal, assertUnchanged, readLocalConfig} = require('./local-git.cjs');
 const {refresh} = require('./acceptance-sources.cjs');
@@ -64,10 +63,10 @@ function positive(value) {
 }
 
 function verification({directory, config}) {
-  // Contributor setup never inherits CI provider or repository-write tokens.
+  // The same runner as every local review: each command under the supervisor (its limit and the cleanup of everything it
+  // started), with an environment that never carries CI provider or repository-write tokens (`verificationEnvironment`).
   // The established same-account workstation trust boundary remains unchanged.
-  const env = normal.verificationEnvironment();
-  return normal.executeVerification({directory, config, run: (program, argv, settings) => cp.spawnSync(program, argv, {...settings, env})});
+  return normal.executeVerification({directory, config, log: null});
 }
 
 async function runReview(args, {api, installed, state, clock, ask = askHarness, verify = verification}) {

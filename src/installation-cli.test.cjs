@@ -3,7 +3,6 @@ const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const cp = require('node:child_process');
 const {fixture, harness} = require('../test/bootstrap-cli-fixture.cjs');
 const {git} = require('./local-git.cjs');
 const {digest} = require('./acceptance.cjs');
@@ -58,29 +57,41 @@ test('engine enrollment metadata is public, read-only and explicit about a modif
   assert.throws(() => cli.options(['installation-engine', '--identity', f.enrolled.identity_file]), /invalid command/);
 }));
 
-test('verification strips provider/write credential variables while preserving ordinary command settings', t => fixture(f => {
-  const names = ['CLOUSEAU_FIXTURE_TOKEN', 'CLOUSEAU_FIXTURE_SECRET', 'CLOUSEAU_FIXTURE_SIGNAL'];
-  const previous = Object.fromEntries(names.map(name => [name, process.env[name]]));
-  try {
-    process.env.CLOUSEAU_FIXTURE_TOKEN = 'fixture-only'; process.env.CLOUSEAU_FIXTURE_SECRET = 'fixture-only'; process.env.CLOUSEAU_FIXTURE_SIGNAL = 'ordinary';
-    let calls = 0;
-    t.mock.method(cp, 'spawnSync', (program, args, settings) => {
-      calls++; assert.equal(program, 'fixture-command'); assert.deepEqual(args, ['--fixture']);
-      assert.equal(settings.cwd, f.directory); assert.equal(settings.timeout, 500);
-      assert.equal(settings.env.CLOUSEAU_FIXTURE_SIGNAL, 'ordinary');
-      assert.deepEqual(Object.keys(settings.env).filter(name => /KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL/i.test(name)), []);
-      return {status: 0, stdout: 'fixture', stderr: ''};
-    });
-    t.mock.method(normal, 'executeVerification', ({directory, config, run}) => {
-      assert.equal(directory, f.directory); assert.deepEqual(config, f.local);
-      return run('fixture-command', ['--fixture'], {cwd: directory, timeout: 500});
-    });
-    assert.equal(cli.verification({directory: f.directory, config: f.local}).status, 0);
-    assert.equal(calls, 1);
-  } finally {
-    for (const name of names) {if (previous[name] === undefined) delete process.env[name]; else process.env[name] = previous[name];}
-  }
+test('installation verification is the local runner itself, with no runner of its own', t => fixture(f => {
+  // No injected runner: executeVerification's default runner (supervised where the engine carries the supervisor) filters the
+  // environment itself; the next test runs this route for real and checks the filtering in the child.
+  let calls = 0;
+  t.mock.method(normal, 'executeVerification', options => {
+    calls++;
+    assert.deepEqual(options, {directory: f.directory, config: f.local, log: null});
+    return {status: 0};
+  });
+  assert.equal(cli.verification({directory: f.directory, config: f.local}).status, 0);
+  assert.equal(calls, 1);
 }));
+
+test('installation verification runs its commands in a real child without provider or write credentials (R1: installation-credential-regression)',
+  {skip: process.platform === 'win32'}, () => {
+    // No mock and no injected runner: the production installation route on whatever engine this is, with or without the
+    // supervisor. The child prints what it can see; a credential must be absent and an ordinary variable present.
+    const directory = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'clouseau-installation-env-'));
+    const names = ['CLOUSEAU_FIXTURE_TOKEN', 'CLOUSEAU_FIXTURE_SECRET', 'CLOUSEAU_FIXTURE_API_KEY', 'CLOUSEAU_FIXTURE_SIGNAL'];
+    const previous = Object.fromEntries(names.map(name => [name, process.env[name]]));
+    try {
+      fs.mkdirSync(path.join(directory, 'src'));
+      fs.writeFileSync(path.join(directory, 'lcov.info'), '');
+      for (const name of names) process.env[name] = name === 'CLOUSEAU_FIXTURE_SIGNAL' ? 'ordinary' : 'must-not-leak';
+      const config = {version: 1, base_branch: 'main', readme: 'README.md', repository_policy: 'AGENTS.md',
+        coverage: {format: 'lcov', report: 'lcov.info', source_directory: 'src'},
+        verification: [['sh', '-c', `for name in ${names.join(' ')}; do eval "echo $name=\\\${$name:-absent}"; done`]]};
+      const [command] = cli.verification({directory, config}).commands;
+      assert.equal(command.exit_code, 0, command.stderr);
+      assert.equal(command.stdout, 'CLOUSEAU_FIXTURE_TOKEN=absent\nCLOUSEAU_FIXTURE_SECRET=absent\nCLOUSEAU_FIXTURE_API_KEY=absent\nCLOUSEAU_FIXTURE_SIGNAL=ordinary\n');
+    } finally {
+      for (const name of names) {if (previous[name] === undefined) delete process.env[name]; else process.env[name] = previous[name];}
+      fs.rmSync(directory, {recursive: true, force: true});
+    }
+  });
 
 test('normal CLI routes new commands while ordinary unknown or empty invocations remain explicit', () => fixture(async f => {
   assert.deepEqual(await normal.main(['public-identity'], {state: f.state}), bootstrap.exportIdentity({state: f.state}));

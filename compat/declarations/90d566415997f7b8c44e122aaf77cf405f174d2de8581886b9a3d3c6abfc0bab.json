@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "decision": "incompatible",
+  "changes": [
+    {
+      "path": "src/coverage-plan.cjs",
+      "mode": 0,
+      "sha256": "d3a2e4fe4469dd2eab431e605e3a96607d54dde16570d1daf2cdc92c4451f015"
+    },
+    {
+      "path": "src/installation-cli.cjs",
+      "mode": 0,
+      "sha256": "0af28553da910ab358ed6d527020af5068a75d9ad250bc88e905a93c7f251242"
+    },
+    {
+      "path": "src/local-cli.cjs",
+      "mode": 0,
+      "sha256": "7f90a20de8a44436d02a13f8eb768853abef611acc1ccce2e9c0fccde2c75e2e"
+    },
+    {
+      "path": "src/local-git.cjs",
+      "mode": 0,
+      "sha256": "9915fbfb66494322805c93242627ca581aa5c6ffc771d26ebcbca5d92886e088"
+    },
+    {
+      "path": "src/local-notices.cjs",
+      "mode": 0,
+      "sha256": "c4a8fc3d8010f47320e87bba6499f27c4dbca1d7db2f426380921613fabb800b"
+    },
+    {
+      "path": "src/verification-attestation.cjs",
+      "mode": 0,
+      "sha256": "07ac556ab8e855962eb77c4dd3b16267bb7cf551fcea2b35d7da975a62784a44"
+    }
+  ]
+}
