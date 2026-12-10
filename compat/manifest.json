@@ -49,7 +49,7 @@
     ["src/istanbul-source.cjs",0,"47beecd9f15830c31ea09e8347b2238a30e6b85ca2a01662ca37bdd97167bb64"],
     ["src/local-agent.cjs",0,"17b87970d7db1fb8c01ccf8b2aed51eb7ce1f0f4df36a475e133f9dcdc396559"],
     ["src/local-cli.cjs",0,"6b1e62992e1ea2fb6d881719082f9368142e8fd716c4892ee285b0ef40731f92"],
-    ["src/local-git.cjs",0,"0d504c84e8949b906178d264712b906987056081b5b9ca2cd1d1c0978d47aa60"],
+    ["src/local-git.cjs",0,"3157d5b3078886e77db229137238f7ce13aeef364caa3a724be5450da5018d94"],
     ["src/local-harness.cjs",0,"20b0ad5a487bea35f45bf6c816b2bef784fc511cb8e171ac84a980a8203b06b5"],
     ["src/local-notices.cjs",0,"62acd45945c91c8722271b4c31f3eb9be7af22ff4535dd79d778ba9e33e31f86"],
     ["src/local-receipt.cjs",0,"b884a476ce248830085ae7b7da509b4f40e716511b8f51a2ebaf7891f38cdaff"],
