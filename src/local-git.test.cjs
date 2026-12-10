@@ -166,6 +166,25 @@ for (const [name, content] of [['a 300,001-byte file', 'x'.repeat(300001)], ['a 
   }, directory => fs.writeFileSync(path.join(directory, 'vendor.js'), content)));
 }
 
+// A requested blob over the 2,000,000-byte read buffer is omitted with the same reason, not a raw ENOBUFS that aborts the review.
+test('a requested repository source over the 2,000,000-byte read buffer is recorded as omitted, and the digest stays valid', () => repository(async f => {
+  const {refresh} = require('./acceptance-sources.cjs');
+  const {snapshot, addSources} = collectLocal({...f, request: 'Reject missing input.', technical: {}});
+  await addSources(['vendor.js', 'test/handler.test.js']);
+  assert.deepEqual(snapshot.omitted_sources, [{path: 'vendor.js', reason: UNAVAILABLE}]);
+  assert.ok(!Object.values(snapshot.sources).some(source => source.path === 'vendor.js'));
+  assert.ok(snapshot.sources[`${snapshot.head_sha}:test/handler.test.js`]);
+  assert.equal(snapshot.digest, refresh(structuredClone(snapshot)).digest);
+}, directory => fs.writeFileSync(path.join(directory, 'vendor.js'), 'x'.repeat(2000001))));
+
+// A changed file over the read buffer fails closed: it is never omitted. Binary content keeps the diff small, so the failing read
+// is the source read itself (the collectLocal catch rethrows it).
+test('a changed file over the 2,000,000-byte read buffer still fails closed', () => repository(f => {
+  fs.writeFileSync(path.join(f.directory, 'src/huge.bin'), Buffer.concat([Buffer.from([0]), Buffer.alloc(2000001, 'x')]));
+  git(f.directory, ['add', '.']); git(f.directory, ['commit', '-qm', 'feat: huge changed file']);
+  assert.throws(() => collectLocal({...f, request: 'a', technical: {}}), error => error.code === 'ENOBUFS');
+}));
+
 test('a requested historical engine file over the read buffer is recorded as omitted, not a raw ENOBUFS', () => repository(async f => {
   const engine = engineRepository();
   try {

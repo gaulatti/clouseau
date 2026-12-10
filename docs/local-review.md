@@ -412,7 +412,8 @@ the hosted review's reason `would exceed the total evidence budget` (one rule fo
 entry is counted after that check, so a review whose evidence is already within one such entry (about a hundred
 characters) of the budget fails closed with the budget error instead; a source already in the evidence is never removed to
 make room. A requested repository or engine source that is binary or over 300,000 bytes is omitted too, with the
-hosted review's reason `not available as complete text within the evidence budget`. A reviewer that then records
+hosted review's reason `not available as complete text within the evidence budget`; so is a requested repository source
+over 2,000,000 bytes, which the local read buffer cannot hold whole. A changed file is never omitted: one over that read buffer fails the review closed. A reviewer that then records
 the omitted source as missing evidence leaves review completeness unresolved, and CI refuses such a receipt
 (`receipt_completeness`). A change near the budget whose reviewers need large context is therefore signed only once it is
 split into smaller pull requests, or reviewed by a chunked scheme that supplies that context.

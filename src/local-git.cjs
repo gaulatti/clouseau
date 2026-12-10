@@ -96,7 +96,9 @@ function collectLocal({directory, base, request, technical, ciConfig = null, rev
     policy_digest: digest(fs.readFileSync(path.join(__dirname, '../policy/change-acceptance.md'), 'utf8')),
     sources: {}, files: [], history: [], tickets: [], intent_confirmation: null, prior_findings: [],
     local_config_digest: digest(localConfig), claims: {title, description: request}};
-  const source = (filename, ref) => {
+  // `requested` marks a source a reviewer asked for through addSources: a blob over the read buffer is then unavailable, like one over
+  // FILE_LIMIT, and is omitted. A changed file keeps its raw error, so collectLocal fails closed on it.
+  const source = (filename, ref, requested = false) => {
     if (!safePath(filename)) throw new Error('Unsafe local evidence path');
     // Reviewers may inspect their own frozen public engine through the CI
     // checkout alias without requiring CI to be installed on this workstation.
@@ -111,7 +113,9 @@ function collectLocal({directory, base, request, technical, ciConfig = null, rev
     const id = `${ref}:${filename}`;
     if (snapshot.sources[id]) return id;
     if (!git(directory, ['ls-tree', ref, '--', filename]).trim()) throw new SourceNotFound(filename);
-    const content = read('show', `${ref}:${filename}`);
+    let content;
+    try { content = read('show', `${ref}:${filename}`); }
+    catch (error) { if (requested && error.code === 'ENOBUFS') error.unavailable = true; throw error; }
     if (content.includes('\0') || (!unbounded && Buffer.byteLength(content) > FILE_LIMIT)) throw Object.assign(new Error('Binary or oversized local evidence'), {unavailable: true});
     const contract = (ref === baseSha || (installation && ref === head)) && [config.readme, config.repository_policy].includes(filename);
     snapshot.sources[id] = {path: filename, ref, authority: contract ? 'trusted' : 'untrusted',
@@ -185,7 +189,7 @@ function collectLocal({directory, base, request, technical, ciConfig = null, rev
       // hosted review records a 404, so the signed snapshot states it and the check of a receipt recomputes it.
       const present = new Set(Object.keys(snapshot.sources));
       let id;
-      try { id = source(filename, head); } catch (error) {
+      try { id = source(filename, head, true); } catch (error) {
         // A frozen-engine path (`.clouseau-ci/...`) the engine revision never had is absent the same way.
         // A binary or oversized one is omitted with the hosted review's reason (acceptance-sources.cjs `readOptional`).
         const reason = error instanceof SourceNotFound ? 'not found at the head revision' : error.code === 'ENGINE_PATH_ABSENT' ? 'not found at the engine revision' :
