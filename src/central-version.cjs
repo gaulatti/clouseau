@@ -132,7 +132,10 @@ function readEngineEvidence(filename, reviewerSha, root = path.join(__dirname, '
       throw error;
     }
   }
-  const content = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true}).decode(bytes);
+  // Bytes that are not valid UTF-8 are not complete text, so they are unavailable exactly like binary or oversized engine files.
+  let content;
+  try {content = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true}).decode(bytes);}
+  catch {throw engineUnavailable();}
   if (content.includes('\0') || bytes.length > 300000) throw engineUnavailable();
   return content;
 }

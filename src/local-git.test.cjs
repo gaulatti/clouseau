@@ -135,6 +135,25 @@ test('local evidence can inspect the frozen public engine without a consumer CI 
 
 const UNAVAILABLE = 'not available as complete text within the evidence budget';
 
+test('a requested engine file that is not valid UTF-8 is omitted, and a valid one is returned unchanged, on both engine routes', () => repository(async f => {
+  const identity = ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid'];
+  fs.mkdirSync(path.join(f.directory, 'engine'));
+  fs.writeFileSync(path.join(f.directory, 'engine/bad.cjs'), Buffer.from([0x63, 0xff, 0xfe, 0x41]));
+  fs.writeFileSync(path.join(f.directory, 'engine/good.cjs'), 'valid text ✓');
+  git(f.directory, ['add', '.']); git(f.directory, [...identity, 'commit', '-qm', 'test: engine evidence bytes']);
+  const head = git(f.directory, ['rev-parse', 'HEAD']).trim();
+  // Working-tree route: the reviewed revision is the checkout, which holds the invalid bytes.
+  const working = collectLocal({directory: f.directory, base: f.base, request: 'Inspect.', technical: {}, reviewerSha: head, engineRoot: f.directory});
+  await working.addSources(['.clouseau-ci/engine/bad.cjs', '.clouseau-ci/engine/good.cjs']);
+  assert.deepEqual(working.snapshot.omitted_sources, [{path: '.clouseau-ci/engine/bad.cjs', reason: UNAVAILABLE}]);
+  assert.equal(Object.values(working.snapshot.sources).find(item => item.path === '.clouseau-ci/engine/good.cjs').content, 'valid text ✓');
+  // Committed-blob route: the requested historical revision is `head`, while the reviewed revision is the base.
+  const committed = collectLocal({directory: f.directory, base: f.base, request: 'Inspect.', technical: {}, reviewerSha: f.base, engineRoot: f.directory});
+  await committed.addSources([`.clouseau-ci/engine/bad.cjs@${head}`, `.clouseau-ci/engine/good.cjs@${head}`]);
+  assert.deepEqual(committed.snapshot.omitted_sources, [{path: `.clouseau-ci/engine/bad.cjs@${head}`, reason: UNAVAILABLE}]);
+  assert.equal(Object.values(committed.snapshot.sources).find(item => item.path === `.clouseau-ci/engine/good.cjs@${head}`).content, 'valid text ✓');
+}));
+
 for (const [name, content] of [['a 300,001-byte file', 'x'.repeat(300001)], ['a file containing a NUL byte', 'binary\0source']]) {
   test(`a requested source that is ${name} is recorded as omitted and the rest of the request is still read`, () => repository(async f => {
     const {snapshot, addSources} = collectLocal({...f, request: 'Reject missing input.', technical: {}});

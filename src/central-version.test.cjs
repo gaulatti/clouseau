@@ -281,6 +281,30 @@ test('immutable historical engine evidence is text, never an executed or selecte
   } finally {fs.rmSync(root, {recursive: true, force: true});}
 });
 
+test('engine evidence that is not valid UTF-8 is unavailable on the working-tree and committed-blob routes', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'engine-utf8-'));
+  const git = args => cp.execFileSync('git', ['-C', root, ...args], {encoding: 'utf8'}).trim();
+  try {
+    fs.mkdirSync(path.join(root, 'scripts'));
+    fs.writeFileSync(path.join(root, 'scripts/bad.cjs'), Buffer.from([0x63, 0xff, 0xfe, 0x41]));
+    git(['init', '-q']); git(['add', '.']); git(['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'invalid utf-8']);
+    const invalid = git(['rev-parse', 'HEAD']);
+    fs.writeFileSync(path.join(root, 'scripts/bad.cjs'), 'valid text');
+    git(['add', '.']); git(['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'valid utf-8']);
+    const valid = git(['rev-parse', 'HEAD']);
+    fs.writeFileSync(path.join(root, 'scripts/bad.cjs'), Buffer.from([0x63, 0xff, 0xfe, 0x41]));
+    // Working-tree route: the checkout is the reviewed revision and holds invalid bytes.
+    git(['add', '.']); git(['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'invalid again']);
+    const current = git(['rev-parse', 'HEAD']);
+    assert.throws(() => readEngineEvidence('.clouseau-ci/scripts/bad.cjs', current, root),
+      error => error.unavailable === true && error.message === 'Binary or oversized engine evidence');
+    // Committed-blob route: the requested historical revision holds invalid bytes while the reviewed one is valid.
+    assert.throws(() => readEngineEvidence(`.clouseau-ci/scripts/bad.cjs@${invalid}`, valid, root),
+      error => error.unavailable === true && error.message === 'Binary or oversized engine evidence');
+    assert.equal(readEngineEvidence(`.clouseau-ci/scripts/bad.cjs@${valid}`, current, root), 'valid text');
+  } finally {fs.rmSync(root, {recursive: true, force: true});}
+});
+
 test('uncached historical source fetch is bounded to the fixed public repository and never falls back to current bytes', t => {
   const calls = []; let offline = false; let requested = 'scripts/resolve/action.yml';
   t.mock.method(cp, 'execFileSync', (program, args, options) => {
