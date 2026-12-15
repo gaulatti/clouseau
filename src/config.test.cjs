@@ -16,7 +16,8 @@ test('configuration is explicit and cannot omit technical or owner requirements'
     config => {config.readme = '/tmp/untrusted.md';},
     config => {config.manual_reviewer = '';},
     config => {config.workflow = '../other.yml';},
-    config => {config.verification.steps = ['Only lint'];},
+    config => {config.verification.steps = ['Only lint', 'Only lint'];},
+    config => {config.verification.steps = [];},
     config => {config.deployment.paths = [];},
   ]) {
     const config = structuredClone(valid); mutate(config);
@@ -67,4 +68,23 @@ test('manual merge policy must be explicitly selected in accepted protocol-two c
   for (const merge_mode of ['manual', 'automatic']) assert.equal(validateConfig({...config, merge_mode}).merge_mode, merge_mode);
   for (const merge_mode of [null, false, '', 'fallback', 'unprotected']) assert.throws(() => validateConfig({...config, merge_mode}), /merge mode/);
   assert.throws(() => validateConfig({...valid, version: 1, merge_mode: 'manual'}), /merge mode/);
+});
+
+test('coverage is the repository rule: no coverage step is required, and a promotion stage may be declared', () => {
+  const {prMode, requirement} = require('./coverage-changed.cjs');
+  const quick = structuredClone(valid);
+  quick.verification.steps = quick.verification.steps.filter(step => step !== 'Enforce 100% line and branch coverage');
+  assert.deepEqual(validateConfig(quick), quick);
+  assert.equal(prMode(quick), 'none');
+  assert.equal(requirement(quick).full, 'every declared verification step');
+  assert.equal(prMode(valid), 'exact');
+  assert.equal(prMode({...quick, coverage: {mode: 'declared'}}), 'declared', 'an explicit coverage mode is honored as declared');
+  assert.equal(prMode(null), 'exact');
+  const promoted = {...quick, promotion: {workflow: 'backend-deploy.yml', job: 'promotion', steps: ['Enforce 100% line and branch coverage']}};
+  assert.deepEqual(validateConfig(promoted), promoted);
+  assert.equal(prMode(promoted), 'none', 'a promotion-stage gate is enforced by the promotion job, not at PR time');
+  for (const promotion of [null, [], {}, {workflow: '../x.yml', job: 'promotion', steps: ['a']}, {workflow: 'd.yml', job: '', steps: ['a']},
+    {workflow: 'd.yml', job: 'promotion', steps: []}, {workflow: 'd.yml', job: 'promotion', steps: ['a'], extra: true}]) {
+    assert.throws(() => validateConfig({...quick, promotion}), /Invalid Clouseau/, JSON.stringify(promotion));
+  }
 });

@@ -47,7 +47,7 @@ test('both local roles and graders receive honest partial or unavailable coverag
       assert.ok(instructions.includes('Run both local AI roles regardless of coverage percentage or availability.'));
       assert.ok(instructions.includes('Do not infer that a nonzero command failed only because of coverage'));
       assert.ok(instructions.includes('Coverage percentage or unavailable coverage alone does not force a local quality failure'));
-      assert.ok(instructions.includes('exact nonempty 100% coverage'));
+      assert.ok(instructions.includes("the repository's declared coverage rule"));
       assert.ok(instructions.includes('cannot authorize technical approval or merge'));
       assert.equal(packet.review_context.decision_scope, 'review_reuse_only');
       assert.equal(packet.review_context.independent_ci_required, true);

@@ -79,6 +79,18 @@ for the version 2 policy configuration.
 
 The wait is cheap and rate-limit aware: a running verification is polled every 15 s, an absent or queued one at growing gaps (15, 30, 60, then 120 s; about 10 requests for the default grace instead of 60), and the workflow-run listing is a conditional request (`If-None-Match`; a 304 does not count against the primary limit). A 403/429 (retry-after, `x-ratelimit-remaining`/`reset`, secondary or abuse limit) is retried with bounded exponential backoff and jitter that respects the stated reset. If the budget stays exhausted past the bounded wait, the review ends in an explicit hold, `Held: GitHub API rate limit, will retry after <time>`, shown in the `clouseau-review-incomplete` comment (`github_rate_limit`) and in the `retry_after` output; the next verification completion or a re-run after that time reassesses the PR.
 
+Coverage is the repository's own rule; Clouseau never imposes one. The PR stage
+honors exactly what the protected `.github/clouseau.json` declares: an explicit
+`coverage.mode`, or the exact gate when `verification.steps` lists
+`Enforce 100% line and branch coverage`. A repository whose CI verification lists
+no coverage step and sets no `coverage.mode` has no PR-stage coverage requirement:
+approval waits only for its declared verification steps, and a local receipt
+attests its declared commands alone (`coverage_mode: "none"`). A repository that
+runs its coverage gate after merge, in a promotion job that gates deployment, may
+name that job in the optional `promotion` block
+(`{"workflow": "deploy.yml", "job": "promotion", "steps": [...]}`); Clouseau
+validates its shape and leaves enforcement to that job.
+
 For example, a caller's coverage step supplies:
 
 ```yaml

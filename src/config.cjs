@@ -12,7 +12,10 @@ function validateConfig(config) {
   if (!config || ![1, 2].includes(config.version) || !nonempty(config.base_branch) ||
       !workflow(config.workflow) || !nonempty(config.verification?.job) ||
       !strings(config.verification?.steps) ||
-      !config.verification.steps.includes('Enforce 100% line and branch coverage') ||
+      // Coverage is the repository's own rule: a coverage step is not required here. See coverage-changed.cjs prMode.
+      !(config.promotion === undefined || (config.promotion !== null && typeof config.promotion === 'object' &&
+        !Array.isArray(config.promotion) && Object.keys(config.promotion).sort().join(',') === 'job,steps,workflow' &&
+        workflow(config.promotion.workflow) && nonempty(config.promotion.job) && strings(config.promotion.steps))) ||
       !/^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}$/.test(config.manual_reviewer || '') ||
       !relative(config.repository_policy) || !relative(config.readme) ||
       !Array.isArray(config.sensitive_paths) || !config.sensitive_paths.every(relative) ||

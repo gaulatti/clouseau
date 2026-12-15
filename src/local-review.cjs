@@ -18,7 +18,7 @@ const stageInstructions = 'This is a pre-PR local change assessment, not the CI 
   'The trusted verification source records actual local command outcomes and observed coverage, including failed commands, partial counters and unavailable, invalid or unverified coverage data. ' +
   'Do not infer that a nonzero command failed only because of coverage, or claim unverified execution and counts passed. ' +
   'Coverage percentage or unavailable coverage alone does not force a local quality failure; assess demonstrated behavioral defects, meaningful test evidence and every supplied source normally. ' +
-  'Independent CI tests, exact nonempty 100% coverage, audits, workflow checks and container checks remain mandatory before GitHub approval and merge. ' +
+  'Independent CI tests, the repository\'s declared coverage rule, audits, workflow checks and container checks remain mandatory before GitHub approval and merge. ' +
   'Their pending execution alone is not missing local review evidence; do not claim they passed. ' +
   'Exact-head owner confirmation for protected CI controls belongs to CI before approval. A local receipt cannot grant that confirmation. ' +
   'Its pending execution alone does not block local reuse review when the implementation preserves that gate; actual unauthorized scope still blocks. ' +

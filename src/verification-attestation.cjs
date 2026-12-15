@@ -13,7 +13,8 @@ const cp = require('node:child_process');
 const temporaryDirectories = require('./temp-dirs.cjs');
 
 const VERSION = 1;
-const GATE_MODES = ['exact', 'changed_lines', 'declared'];
+// 'none': the repository declares no PR-stage coverage rule, so the attestation covers its declared commands only.
+const GATE_MODES = ['exact', 'changed_lines', 'declared', 'none'];
 
 const describe = command => {
   const text = command.argv.join(' ');
@@ -30,7 +31,7 @@ function attestationOf(technical) {
   const ok = claim && claim.version === VERSION && GATE_MODES.includes(claim.coverage_mode) && claim.gate === 'passed' &&
     Array.isArray(technical.commands) && technical.commands.length > 0 && claim.commands === technical.commands.length &&
     technical.verification_status === 'passed' && technical.commands.every(command => command.exit_code === 0 && !command.error && !command.signal) &&
-    technical.coverage?.status !== 'unavailable' && technical.coverage?.artifact_freshness === 'observed_current_run' &&
+    (claim.coverage_mode === 'none' || technical.coverage?.status !== 'unavailable' && technical.coverage?.artifact_freshness === 'observed_current_run') &&
     typeof technical.local_config_digest === 'string' && claim.recipe === technical.local_config_digest;
   return ok ? claim : null;
 }
@@ -61,11 +62,14 @@ function evaluate({directory, config, technical, ciConfig, baseSha, verify, exec
   const refuse = problems => {throw new Error(`Local verification is not complete on this head, so no receipt is signed: ${problems.join('; ')}`);};
   const failed = technical.commands.filter(command => command.exit_code !== 0 || command.error || command.signal);
   if (failed.length) refuse(failed.map(describe));
+  const changed = require('./coverage-changed.cjs');
+  const mode = changed.prMode(ciConfig);
+  const attest = () => ({...technical, attestation: {version: VERSION, recipe: technical.local_config_digest, commands: technical.commands.length,
+    coverage_mode: mode, gate: 'passed'}});
+  if (mode === 'none') return attest();
   if (technical.coverage.status === 'unavailable') refuse([`native coverage is unavailable (${technical.coverage.error || 'no report'}); install the coverage tool the recipe needs`]);
   if (technical.coverage.artifact_freshness !== 'observed_current_run') refuse(['the coverage report was not produced by this run']);
   const gate = require('./coverage-gate.cjs');
-  const changed = require('./coverage-changed.cjs');
-  const mode = changed.modeOf(ciConfig);
   try {
     if (mode === 'exact') {
       if (!technical.coverage.passed) throw new Error('line and branch coverage is not exactly 100%');
@@ -77,8 +81,7 @@ function evaluate({directory, config, technical, ciConfig, baseSha, verify, exec
   } catch (error) {
     refuse([`the ${mode} coverage gate fails: ${error.message}`]);
   }
-  return {...technical, attestation: {version: VERSION, recipe: technical.local_config_digest, commands: technical.commands.length,
-    coverage_mode: mode, gate: 'passed'}};
+  return attest();
 }
 
 // CI: does this pull request carry a receipt that is valid in every respect and attests verification? Never throws on a

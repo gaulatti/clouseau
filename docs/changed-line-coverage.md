@@ -23,9 +23,11 @@ exact-revision owner confirmation like any other policy change.
 ```
 
 `coverage.mode` is `"exact"` (the default), `"changed_lines"` or
-[`"declared"`](declared-coverage.md); no other key is accepted. The required verification step name stays
+[`"declared"`](declared-coverage.md); no other key is accepted. The verification step name stays
 `Enforce 100% line and branch coverage`, because installed workflows already
-require that name.
+use that name. Listing that step, or setting `coverage.mode`, is how a repository
+declares a PR-stage coverage rule; with neither, Clouseau requires no coverage
+at PR time (see the README).
 
 ## Workflow wiring
 

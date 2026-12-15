@@ -291,3 +291,12 @@ test('a version 2 policy asks the receipt verifier whether verification is attes
   assert.equal(calls.length, 1); assert.equal(calls[0].pr, small); assert.equal(calls[0].config.version, 2);
   assert.equal(calls[0].explain, true);
 });
+
+test('a repository that declares no PR-stage coverage rule is attested on its declared commands alone', () => {
+  const ciConfig = {verification: {job: 'verify', steps: ['Run unit tests']}};
+  const result = attestation.evaluate({directory: '/x', config: recipe, ciConfig, baseSha: BASE, work: WORK,
+    technical: technical({coverage: {status: 'unavailable', artifact_freshness: 'unverified'}})});
+  assert.equal(result.attestation.coverage_mode, 'none');
+  assert.ok(attestation.attestationOf(result));
+  refused(technical({commands: [command({exit_code: 1})]}), /exited 1/, {ciConfig});
+});

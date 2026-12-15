@@ -13,18 +13,28 @@ const MODES = ['exact', 'changed_lines', 'declared'];
 const METRICS = ['lines', 'branches'];
 const SAMPLE = 20;
 
-// Exact 100% is the default and the only behaviour of a repository that does not opt in.
+// The gate a repository runs when it invokes the coverage operation itself: exact 100% unless it opted in to another mode.
 const modeOf = config => config?.coverage?.mode ?? 'exact';
+
+// The coverage rule the PR stage honors. Coverage is the repository's own rule, never imposed by Clouseau: an explicit
+// `coverage.mode` is honored as declared; otherwise the exact gate applies only when the repository lists the coverage step
+// among its CI verification steps. A repository that declares no PR-stage coverage (none at all, or one that runs only in its
+// post-merge promotion stage, optionally named in `promotion`) gets 'none': Clouseau then requires no coverage at PR time.
+const COVERAGE_STEP = 'Enforce 100% line and branch coverage';
+// A config without a verification step list (not a repository configuration) keeps the stricter exact gate.
+const prMode = config => config?.coverage?.mode ??
+  (Array.isArray(config?.verification?.steps) && !config.verification.steps.includes(COVERAGE_STEP) ? 'none' : 'exact');
 
 // Wording for assessments and notices. The default mode keeps its original text byte for byte.
 const WORDING = {
   exact: {waiting: 'exact 100% coverage', full: 'exact 100% line and branch coverage', brief: 'exact coverage'},
   changed_lines: {waiting: 'covered changed lines and branches with no coverage regression',
     full: 'full coverage of changed lines and branches with no repository-wide coverage regression', brief: 'changed-line coverage'},
+  none: {waiting: 'every declared verification step', full: 'every declared verification step', brief: 'declared verification'},
   declared: {waiting: 'coverage at or above the minimums declared in package.json',
     full: 'coverage at or above the minimums declared in package.json at the base revision', brief: 'declared coverage'},
 };
-const requirement = config => WORDING[modeOf(config)];
+const requirement = config => WORDING[prMode(config)];
 
 function validateMode(coverage) {
   if (!isObject(coverage) || Object.keys(coverage).join(',') !== 'mode' || !MODES.includes(coverage.mode)) {
@@ -118,4 +128,4 @@ function enforceChanged({detail, changed, totals, baseline, directory}) {
   return out;
 }
 
-module.exports = {MODES, REF, modeOf, requirement, validateMode, parseDiff, changedLines, readBaseline, enforceChanged};
+module.exports = {MODES, REF, COVERAGE_STEP, modeOf, prMode, requirement, validateMode, parseDiff, changedLines, readBaseline, enforceChanged};
