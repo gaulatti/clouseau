@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "decision": "compatible",
+  "changes": [
+    {
+      "path": "src/config.cjs",
+      "mode": 0,
+      "sha256": "5e4c845d1d317987bba3565e741238f6b2066106572fb2630871c2001245b8b0"
+    },
+    {
+      "path": "src/coverage-changed.cjs",
+      "mode": 0,
+      "sha256": "06382bff58335b060934b9c8ae3db4e80acb22d510102591c0c9418e56aff4e0"
+    },
+    {
+      "path": "src/local-review.cjs",
+      "mode": 0,
+      "sha256": "3140df9ae3d41927514b91d9747166a64e0663a0e5f1520ff5491dc7078fb549"
+    },
+    {
+      "path": "src/verification-attestation.cjs",
+      "mode": 0,
+      "sha256": "1a859bc12713693f7c2bc0dd7474918133f01db8ab9f612f90bfa547d1a1b6aa"
+    }
+  ]
+}
