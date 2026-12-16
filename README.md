@@ -502,7 +502,14 @@ must be a clean, initialized Git checkout. Pages are flat Markdown filenames,
 including Home, `_Sidebar`, and `_Footer`; the model cannot change configuration,
 edit `AGENTS.md`, or delete pages. Local limits are twenty pages, 128,000 bytes per
 page, 512,000 bytes per bundle, 300 source files, and 1,000,000 bytes per complete
-request. Nothing is silently truncated. Unsafe paths, duplicate/ambiguous names,
+request (system and user together). Source evidence is packed into size-based batches:
+whole files fill each batch up to that cap, and only a single file too large for one
+batch is split on line boundaries, keeping its `path:Lnumber` ids. Every batch is
+planned and the plans are unioned under the twenty-page limit; each page is rendered
+once, from the batch that first planned it, and reviewed against every batch, being
+supported only when every batch supports it. A repository that fits one request is
+sent as one batch. A single line too large for any request fails the run. Nothing is
+silently truncated. Unsafe paths, duplicate/ambiguous names,
 broken internal links, orphaned new pages, unsupported link syntax, and unclosed
 code fences fail validation.
 
