@@ -31,7 +31,7 @@
     ["src/coverage-go.cjs",0,"f099abe76dbc9fa90b3d53820328fb180e9cae974ced725c0f3c962e4decc7a2"],
     ["src/coverage-gooutcomes.cjs",0,"c1ee17eee01707b9e117379e8cfe27a1496204899d3c62ff04b175932e2c8cc7"],
     ["src/coverage-istanbul.cjs",0,"265cc29b1ba285a262aeead0beccd0f79259c720e2dbe9abf0a21dbad0c16248"],
-    ["src/coverage-lcov.cjs",0,"2be517ab23c012c7db9ac84bebef9d67b9988ffd3e76bad51a34fa9225f89e52"],
+    ["src/coverage-lcov.cjs",0,"fa290607eeb5433fc585ccfe4f8ab6a5a5f8a2e8894c45035aa03c6581b61a02"],
     ["src/coverage-plan.cjs",0,"e73b8db3f9762edcc18cb8d0d5ee38328c6ec939b58433981a8e29d82d1dc540"],
     ["src/coverage-scope.cjs",0,"b27393fcaa6b2aa8415135f86d9f254fa9fe9e86a5a3c021f3a156b28042ce63"],
     ["src/coverage-util.cjs",0,"9688ccbdfe723ab0d2122304d6c92be981dcae2cbc3c92be278b9d0eb63a43c4"],
