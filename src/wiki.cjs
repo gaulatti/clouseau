@@ -88,20 +88,125 @@ const reviewSchema = (pages, source) => {
 
 const RULES = require('node:fs').readFileSync(require('node:path').join(__dirname, '../policy/wiki-maintenance.md'), 'utf8');
 
-async function planWiki({identity, source, wiki, complete = requestWiki, report = () => {}, diagnostic = () => {}, allowCorrection = true}) {
+// Every model request, system plus user, is held to this many bytes. Nothing is trimmed to fit it.
+const LIMIT = 1000000;
+// A batch leaves this much room under the limit for what a request adds beyond its source evidence: the page under
+// review (at most 128000 bytes), the plan and the findings. It applies only when the repository is split into batches.
+const HEADROOM = 160000;
+const CAP = LIMIT - HEADROOM;
+const PLAN_INSTRUCTION = 'Return {"pages":[{"path":"Page.md","reason":"evidence-based reason"}]} planning all necessary page changes. Use flat Markdown filenames, and list each path exactly once with a concise nonblank reason. Use an empty pages array when documentation already matches. Include navigation updates for new pages.';
+const REVIEW_INSTRUCTION = 'Audit the ONE proposed page in full, including every retained claim, against current production control flow. Existing wiki prose may be stale. Trace authentication and HTTP statuses; shared HTTP/FTP upload paths and protocol exclusivity; refresh, terminal denial, and retry budgets; durable acknowledgement; configuration selection and storage persistence. Actively look for contradictions rather than summarizing the edit. Use other_proposed_pages only for consistency; return a verdict for this page alone. Select ONE relevant nonblank source_id, write findings containing ONLY unresolved false or unsupported claims (empty string if none), then decide supported LAST. Never list supported statements or audit commentary in findings. Set supported true exactly when findings is empty. Copy source IDs exactly, including the complete repository-relative path, not a shortened basename.';
+const generateInstruction = path => `Return exactly {"path":${JSON.stringify(path)},"content":"complete Markdown page"}. Generate only this one requested page, consistently with the shared plan and previously generated pages. Preserve existing wording except claims that must change. When review_findings are supplied, correct the actual unsupported claims using production source, not by changing their labels or ignoring the review.`;
+// The system message of every request: rules, the stage instruction and the envelope contract. The second format
+// attempt names the previous failure, so it is the longer of the two and is the one budgeted.
+const system = (instruction, formatAttempt = 1) => `${RULES}\n${instruction}\nReturn exactly ONE JSON object. Escape Markdown line breaks inside the content string. Do not append another object, prose, or code fences outside the JSON. ${formatAttempt === 2 ? 'The previous envelope was not valid JSON; regenerate the exact requested object from the same evidence.' : ''}`;
+const bytes = text => Buffer.byteLength(text);
+const json = value => Buffer.byteLength(JSON.stringify(value));
+const evidenceId = (file, line) => `${file}:L${line}`;
+
+// Size-based batching of source evidence. Whole files are packed greedily in order, diff-touched files first; a file that
+// cannot fit a batch on its own is split on line boundaries, and every part keeps its global path:Lnumber identities.
+// Batch sizes are measured against the planning, generation and factual-review requests each batch produces. A
+// repository that fits one request as a whole is one batch, exactly as before; nothing is ever truncated.
+function planBatches({identity, source, wiki, touched, sourceEvidence}) {
+  // The longest system message of each stage; a generated page path is at most 100 characters plus ".md".
+  const planSystem = bytes(system(PLAN_INSTRUCTION, 2));
+  const generateSystem = bytes(system(generateInstruction('A'.repeat(100) + '.md'), 2));
+  const reviewSystem = bytes(system(REVIEW_INSTRUCTION, 2));
+  if (Math.max(planSystem, generateSystem) + json({identity, source, wiki}) <= LIMIT &&
+    reviewSystem + json({identity, source_evidence: sourceEvidence, wiki}) <= LIMIT) return [{source, evidence: sourceEvidence}];
+  // Fixed bytes of the user JSON (its braces excluded): the source and evidence objects are added to these.
+  const sourceBase = json({identity, source: {}, wiki}) - 2;
+  const evidenceBase = json({identity, source_evidence: {}, wiki}) - 2;
+  // A JSON object of `count` entries occupying `entries` bytes, braces and commas included.
+  const objectBytes = (entries, count) => 2 + entries + Math.max(count - 1, 0);
+  const within = state => planSystem + sourceBase + objectBytes(state.srcBytes, state.srcCount) <= CAP &&
+    generateSystem + sourceBase + objectBytes(state.srcBytes, state.srcCount) <= CAP &&
+    reviewSystem + evidenceBase + objectBytes(state.evBytes, state.evCount) <= CAP;
+  // prefix[i] holds the bytes of the first i evidence entries of the file, so any run of lines is an O(1) sum.
+  const measure = (name, text) => {
+    const lines = text.split('\n');
+    const prefix = [0];
+    lines.forEach((line, index) => prefix.push(prefix[index] + json(evidenceId(name, index + 1)) + 1 + json(line)));
+    return {name, lines, prefix};
+  };
+  const grow = (state, info, start, count) => ({
+    srcBytes: state.srcBytes + json(info.name) + 1 + json(info.lines.slice(start, start + count).join('\n')),
+    srcCount: state.srcCount + 1,
+    evBytes: state.evBytes + info.prefix[start + count] - info.prefix[start],
+    evCount: state.evCount + count,
+  });
+  const add = (batch, info, start, count) => {
+    Object.assign(batch, grow(batch, info, start, count));
+    batch.parts.push({info, start, count});
+  };
+  const empty = () => ({parts: [], srcBytes: 0, srcCount: 0, evBytes: 0, evCount: 0});
+  const largestFit = (batch, info, start) => {
+    let low = 0, high = info.lines.length - start;
+    while (low < high) {
+      const middle = Math.ceil((low + high) / 2);
+      if (within(grow(batch, info, start, middle))) low = middle; else high = middle - 1;
+    }
+    return low;
+  };
+  const touchedSet = new Set(touched);
+  const names = Object.keys(source);
+  const order = [...names.filter(name => touchedSet.has(name)), ...names.filter(name => !touchedSet.has(name))];
+  const batches = [];
+  let current = empty();
+  for (const name of order) {
+    const info = measure(name, source[name]);
+    const total = info.lines.length;
+    if (within(grow(current, info, 0, total))) {add(current, info, 0, total); continue;}
+    if (current.parts.length > 0 && within(grow(empty(), info, 0, total))) {
+      batches.push(current);
+      current = empty();
+      add(current, info, 0, total);
+      continue;
+    }
+    for (let start = 0; start < total;) {
+      const count = largestFit(current, info, start);
+      if (count > 0) {add(current, info, start, count); start += count; continue;}
+      assert(current.parts.length > 0, `Wiki source line ${evidenceId(name, start + 1)} exceeds the complete-context limit; nothing is truncated`);
+      batches.push(current);
+      current = empty();
+    }
+  }
+  if (current.parts.length > 0) batches.push(current);
+  return batches.map(batch => {
+    const batchSource = {}, evidence = {};
+    for (const {info, start, count} of batch.parts) {
+      batchSource[info.name] = info.lines.slice(start, start + count).join('\n');
+      info.lines.slice(start, start + count).forEach((line, offset) => {evidence[evidenceId(info.name, start + offset + 1)] = line;});
+    }
+    return {source: batchSource, evidence};
+  });
+}
+
+// One verdict per page: supported only when every batch supports it; findings from every batch are kept.
+const combineReviews = items => ({
+  supported: items.every(item => item.supported),
+  findings: items.map(item => item.findings.trim()).filter(Boolean).join('\n'),
+  source_id: (items.find(item => !item.supported) || items[0]).source_id,
+});
+
+async function planWiki({identity, source, wiki, complete = requestWiki, report = () => {}, diagnostic = () => {}, allowCorrection = true, touched = []}) {
   validateIdentity(identity);
-  assert(Buffer.byteLength(JSON.stringify({source, wiki})) <= 1000000, 'Wiki evidence exceeds the complete-context limit');
+  assert(Array.isArray(touched) && touched.every(name => typeof name === 'string'), 'Invalid wiki touched sources');
+  // Controller-owned source references preserve exact text, including blank
+  // lines. The model selects an existing line ID; it never retypes a quotation.
+  const sourceEvidence = Object.fromEntries(Object.entries(source).flatMap(([file, content]) =>
+    content.split('\n').map((line, index) => [evidenceId(file, index + 1), line])));
   const ask = async (instruction, evidence, schema, model = 'deepseek-flash') => {
     const content = JSON.stringify(evidence);
-    assert(Buffer.byteLength(content) <= 1000000, 'Wiki request exceeds the complete-context limit');
     // A malformed JSON envelope is a transport-format failure, not a review
     // decision. Regenerate once from the same evidence; never trim or accept
     // a prefix, and never retry schema, link, scope, or deployment failures.
     for (let formatAttempt = 1; formatAttempt <= 2; formatAttempt++) {
-      const result = await complete({report, schema, model, messages: [
-        {role: 'system', content: `${RULES}\n${instruction}\nReturn exactly ONE JSON object. Escape Markdown line breaks inside the content string. Do not append another object, prose, or code fences outside the JSON. ${formatAttempt === 2 ? 'The previous envelope was not valid JSON; regenerate the exact requested object from the same evidence.' : ''}`},
-        {role: 'user', content},
-      ]});
+      const messages = [{role: 'system', content: system(instruction, formatAttempt)}, {role: 'user', content}];
+      // The complete captured request, system plus user, is bounded; an oversized request fails loudly.
+      assert(bytes(messages[0].content) + bytes(messages[1].content) <= LIMIT, 'Wiki request exceeds the complete-context limit');
+      const result = await complete({report, schema, model, messages});
       assert(!result.failure, 'Wiki model completion failed; nothing will be published');
       try {return JSON.parse(result.content);}
       catch {
@@ -110,18 +215,28 @@ async function planWiki({identity, source, wiki, complete = requestWiki, report 
     }
     throw new Error('Wiki model returned invalid JSON twice; nothing will be published');
   };
-  const manifest = await ask('Return {"pages":[{"path":"Page.md","reason":"evidence-based reason"}]} planning all necessary page changes. Use flat Markdown filenames, and list each path exactly once with a concise nonblank reason. Use an empty pages array when documentation already matches. Include navigation updates for new pages.', {identity, source, wiki}, planSchema);
-  const checkPlan = (condition, message) => {
-    if (!condition) diagnostic({version: 1, identity, revision: 0, stage: 'planning', plan: manifest});
-    assert(condition, message);
-  };
-  checkPlan(exact(manifest, ['pages']) && Array.isArray(manifest.pages) && manifest.pages.length <= 20, 'Invalid wiki page plan');
-  const names = new Set();
-  for (const page of manifest.pages) {
-    checkPlan(exact(page, ['path', 'reason']) && pageName(page.path) && !names.has(page.path) && typeof page.reason === 'string' &&
-      page.reason.trim().length > 0 && page.reason.length <= 1000, 'Invalid wiki planned page');
-    names.add(page.path);
+  const batches = planBatches({identity, source, wiki, touched, sourceEvidence});
+  if (batches.length > 1) report(`Wiki source evidence split into ${batches.length} batches`);
+  // Planning runs once per batch. The pages are unioned (the first reason kept for a duplicate path), and each page is
+  // rendered from the first batch that planned it.
+  const pages = new Map(), pageBatch = new Map();
+  for (const batch of batches) {
+    const manifest = await ask(PLAN_INSTRUCTION, {identity, source: batch.source, wiki}, planSchema);
+    const checkPlan = (condition, message) => {
+      if (!condition) diagnostic({version: 1, identity, revision: 0, stage: 'planning', plan: manifest});
+      assert(condition, message);
+    };
+    checkPlan(exact(manifest, ['pages']) && Array.isArray(manifest.pages) && manifest.pages.length <= 20, 'Invalid wiki page plan');
+    const names = new Set();
+    for (const page of manifest.pages) {
+      checkPlan(exact(page, ['path', 'reason']) && pageName(page.path) && !names.has(page.path) && typeof page.reason === 'string' &&
+        page.reason.trim().length > 0 && page.reason.length <= 1000, 'Invalid wiki planned page');
+      names.add(page.path);
+      if (!pages.has(page.path)) {pages.set(page.path, page); pageBatch.set(page.path, batch);}
+    }
+    checkPlan(pages.size <= 20, 'Invalid wiki page plan');
   }
+  const manifest = {pages: [...pages.values()]};
   report(`Wiki generation planned ${manifest.pages.length} pages`);
   const generate = async (previous = [], findings = []) => {
     const updates = [];
@@ -132,39 +247,42 @@ async function planWiki({identity, source, wiki, complete = requestWiki, report 
         report(`Wiki generation preserved unchanged page ${updates.length}/${manifest.pages.length}`);
         continue;
       }
-      const rendered = await ask(`Return exactly {"path":${JSON.stringify(page.path)},"content":"complete Markdown page"}. Generate only this one requested page, consistently with the shared plan and previously generated pages. Preserve existing wording except claims that must change. When review_findings are supplied, correct the actual unsupported claims using production source, not by changing their labels or ignoring the review.`, {identity, source, wiki, plan: manifest.pages, requested_page: page.path, proposed_pages: updates, previous_update: previous, review_findings: pageFindings}, objectSchema({path: {type: 'string', enum: [page.path]}, content: textSchema}));
+      const rendered = await ask(generateInstruction(page.path), {identity, source: pageBatch.get(page.path).source, wiki, plan: manifest.pages, requested_page: page.path, proposed_pages: updates, previous_update: previous, review_findings: pageFindings}, objectSchema({path: {type: 'string', enum: [page.path]}, content: textSchema}));
       assert(rendered.path === page.path, 'Model returned a different wiki page');
       updates.push(rendered);
       report(`Wiki generation completed page ${updates.length}/${manifest.pages.length}`);
     }
     return updates;
   };
-  // Controller-owned source references preserve exact text, including blank
-  // lines. The model selects an existing line ID; it never retypes a quotation.
-  const sourceEvidence = Object.fromEntries(Object.entries(source).flatMap(([file, content]) =>
-    content.split('\n').map((line, index) => [`${file}:L${index + 1}`, line])));
   const reviewUpdate = async (updates, revision) => {
-    const raw = {pages: {}};
+    // Every page is reviewed against every batch, so each claim is checked against all of the source.
+    const reviews = new Map();
     for (const page of updates) {
-      const checked = await ask('Audit the ONE proposed page in full, including every retained claim, against current production control flow. Existing wiki prose may be stale. Trace authentication and HTTP statuses; shared HTTP/FTP upload paths and protocol exclusivity; refresh, terminal denial, and retry budgets; durable acknowledgement; configuration selection and storage persistence. Actively look for contradictions rather than summarizing the edit. Use other_proposed_pages only for consistency; return a verdict for this page alone. Select ONE relevant nonblank source_id, write findings containing ONLY unresolved false or unsupported claims (empty string if none), then decide supported LAST. Never list supported statements or audit commentary in findings. Set supported true exactly when findings is empty. Copy source IDs exactly, including the complete repository-relative path, not a shortened basename.', {identity, source_evidence: sourceEvidence, wiki, proposed_update: [page], other_proposed_pages: updates.filter(other => other.path !== page.path)}, reviewSchema([page], source), 'deepseek-v4-pro');
-      if (!exact(checked, ['pages']) || !exact(checked.pages, [page.path])) {
-        diagnostic({version: 1, identity, revision, stage: 'factual-review', updates, review: checked, source_evidence: sourceEvidence});
-        throw new Error('Invalid wiki factual review');
+      const items = [];
+      for (const batch of batches) {
+        const checked = await ask(REVIEW_INSTRUCTION, {identity, source_evidence: batch.evidence, wiki, proposed_update: [page], other_proposed_pages: updates.filter(other => other.path !== page.path)}, reviewSchema([page], batch.source), 'deepseek-v4-pro');
+        if (!exact(checked, ['pages']) || !exact(checked.pages, [page.path])) {
+          diagnostic({version: 1, identity, revision, stage: 'factual-review', updates, review: checked, source_evidence: sourceEvidence});
+          throw new Error('Invalid wiki factual review');
+        }
+        items.push(checked.pages[page.path]);
       }
-      raw.pages[page.path] = checked.pages[page.path];
-      report(`Wiki factual review completed page ${Object.keys(raw.pages).length}/${updates.length}`);
+      reviews.set(page.path, items);
+      report(`Wiki factual review completed page ${reviews.size}/${updates.length}`);
     }
-    diagnostic({version: 1, identity, revision, stage: 'factual-review', updates, review: raw, source_evidence: sourceEvidence});
+    diagnostic({version: 1, identity, revision, stage: 'factual-review', updates, review: {pages: Object.fromEntries([...reviews].map(([path, items]) => [path, items.length === 1 ? items[0] : {batches: items}]))}, source_evidence: sourceEvidence});
     const paths = updates.map(page => page.path);
     const findings = [];
     for (const page of paths) {
-      const item = raw.pages[page];
-      assert(exact(item, ['source_id', 'findings', 'supported']) && typeof item.supported === 'boolean' &&
-        typeof item.findings === 'string' && item.findings.length <= 2000, 'Invalid wiki factual review');
-      assert(typeof item.source_id === 'string' && Object.hasOwn(sourceEvidence, item.source_id) &&
-        sourceEvidence[item.source_id].trim().length > 0, 'Wiki factual review requires exact source evidence');
-      const finding = item.findings.trim();
-      assert(item.supported === (finding.length === 0), 'Wiki factual verdict contradicts page findings');
+      const items = reviews.get(page);
+      for (const item of items) {
+        assert(exact(item, ['source_id', 'findings', 'supported']) && typeof item.supported === 'boolean' &&
+          typeof item.findings === 'string' && item.findings.length <= 2000, 'Invalid wiki factual review');
+        assert(typeof item.source_id === 'string' && Object.hasOwn(sourceEvidence, item.source_id) &&
+          sourceEvidence[item.source_id].trim().length > 0, 'Wiki factual review requires exact source evidence');
+        assert(item.supported === (item.findings.trim().length === 0), 'Wiki factual verdict contradicts page findings');
+      }
+      const finding = combineReviews(items).findings;
       if (finding) findings.push(`${page}: ${finding}`);
     }
     return {supported: findings.length === 0, findings};
