@@ -58,7 +58,7 @@ test('protected self review uses one frozen engine while candidate tests and exp
     assert.equal(job.steps.find(s => s.with?.repository === 'gaulatti/clouseau').with.ref, "${{ needs.resolve-clouseau.outputs.sha || '0000000000000000000000000000000000000000' }}");
     assert.ok(job.steps.some(s => s.uses === './.clouseau-ci'), name);
   }
-  assert.ok(workflow.jobs.verify.steps.some(s => s.uses === './' && s.with.operation === 'test'));
+  assert.ok(workflow.jobs['test-approval-policy'].steps.some(s => s.uses === './' && s.with.operation === 'test'));
   assert.equal(workflow.jobs['assess-installation'].steps[0].with.ref, '${{ needs.prepare-installation.outputs.head }}');
   const repair = action.runs.steps.find(s => s.name === 'Apply bounded repair with an independent author');
   assert.match(repair.with.script, /verifyRecord\(record, assessment, config,.*environmentEngine/);

@@ -16,14 +16,6 @@ on:
         description: 'PR number to reassess without executing contributor code'
         type: string
         required: false
-      evaluate_acceptance:
-        description: 'Run read-only DeepSeek/Jev acceptance qualification and retain evidence'
-        type: boolean
-        default: false
-      resume_evaluation:
-        description: 'Prior qualification run whose unchanged completed work should be reused'
-        type: string
-        required: false
 permissions:
   contents: read
 # Cancel superseded metadata reviews without cancelling code verification.
@@ -47,42 +39,6 @@ jobs:
       - id: engine
         uses: gaulatti/clouseau/scripts/resolve@main
 
-  evaluate-acceptance:
-    if: github.event_name == 'workflow_dispatch' && inputs.evaluate_acceptance
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    permissions:
-      contents: read
-      actions: read
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - uses: actions/download-artifact@v4
-        if: inputs.resume_evaluation != ''
-        with:
-          github-token: ${{ github.token }}
-          run-id: ${{ inputs.resume_evaluation }}
-          name: acceptance-evaluation-${{ inputs.resume_evaluation }}-1
-          path: work/qualification-replay
-      - name: Qualify the combined production route against fixed cases
-        env:
-          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
-          TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
-          GH_TOKEN: ${{ github.token }}
-          CLOUSEAU_EVALUATION_REPLAY_RUN_ID: ${{ inputs.resume_evaluation }}
-          CLOUSEAU_EVALUATION_REPLAY_PATH: ${{ inputs.resume_evaluation != '' && 'work/qualification-replay/acceptance-evaluation.json' || '' }}
-        run: node test/evaluate-acceptance.cjs
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: acceptance-evaluation-${{ github.run_id }}-${{ github.run_attempt }}
-          path: work/acceptance-evaluation.json
-          if-no-files-found: error
   # Skip the checks a valid local receipt already attests (docs/local-review.md, "Receipt-attested verification"). The decision
   # runs the frozen engine against the base revision's configuration, never contributor code. Any other outcome, including an
   # error here, leaves `attested` unset and `verify` runs every check.
@@ -122,13 +78,116 @@ jobs:
           operation: attested
           config: .github/clouseau.json
 
+  # Four independent unit gates run in parallel once the receipt decision is known, and `verify` aggregates their results. Each
+  # runs mocked unit tests only: no database, no service container, and no integration, behavior, database, migration or HTTP test.
+  coverage:
+    needs: attested
+    if: ${{ !cancelled() && ((github.event_name == 'push' && !github.event.deleted) || github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.pull_request == '')) && needs.attested.outputs.attested != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install coverage.py for the real-report integration test
+        run: python3 -m pip install -r requirements-test.txt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Enforce 100% line and branch coverage
+        run: ./scripts/verify-coverage
+      - name: Retain native coverage traces
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-trace-coverage-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .clouseau-work/verification-runs
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 1
+
+  test-approval-policy:
+    needs: attested
+    if: ${{ !cancelled() && ((github.event_name == 'push' && !github.event.deleted) || github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.pull_request == '')) && needs.attested.outputs.attested != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # The action's test operation runs src/*.test.cjs, which includes the coverage.py report test, so it needs coverage.py too.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install coverage.py for the real-report integration test
+        run: python3 -m pip install -r requirements-test.txt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Test approval policy
+        uses: ./
+        with:
+          operation: test
+
+  archive:
+    needs: attested
+    if: ${{ !cancelled() && ((github.event_name == 'push' && !github.event.deleted) || github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.pull_request == '')) && needs.attested.outputs.attested != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # The archived suite runs src/*.test.cjs, which includes the coverage.py report test, so it needs coverage.py too.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install coverage.py for the real-report integration test
+        run: python3 -m pip install -r requirements-test.txt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Test distributable action without Git metadata
+        shell: bash
+        run: ./scripts/verify-archive
+      - name: Retain native archive traces
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-trace-archive-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .clouseau-work/verification-runs
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 1
+
+  workflow-security:
+    needs: attested
+    if: ${{ !cancelled() && ((github.event_name == 'push' && !github.event.deleted) || github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.pull_request == '')) && needs.attested.outputs.attested != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Test workflow security
+        run: |
+          npm ci --prefix .github/tests --ignore-scripts --no-audit --no-fund
+          npm test --prefix .github/tests
+
   verify:
     name: ${{ ((github.event_name == 'push' && !github.event.deleted) || github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.pull_request == '')) && 'verify' || 'metadata-only' }}
-    needs: attested
-    # `attested` is skipped outside pull requests (and for an installation push, whose engine is not resolved); verify still runs.
+    needs: [attested, coverage, test-approval-policy, archive, workflow-security]
+    # `attested` is skipped outside pull requests (and for an installation push, whose engine is not resolved); verify still runs,
+    # and so does it when a gate job fails, so the failure is reported by the named step below.
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
-    # The three independent test gates take about 576-590 s on the shared runner; 20 minutes leaves margin.
+    # verify waits for the gate jobs, then runs the self-tests; 20 minutes leaves margin.
     timeout-minutes: 20
     steps:
       # `attested` is 'true' only for a pull request whose receipt attests this exact verification; then the receipt-covered steps
@@ -144,33 +203,38 @@ jobs:
         if: *self-test-code
         with:
           node-version: '22'
-      - uses: actions/setup-python@v5
+      # Gathered first, so every check job's trace reaches this run even when one of them failed. No continue-on-error.
+      - name: Gather native verification traces from the check jobs
         if: &verify-code >-
           ((github.event_name == 'push' && !github.event.deleted) || github.event_name == 'pull_request' ||
           (github.event_name == 'workflow_dispatch' && inputs.pull_request == '')) &&
           needs.attested.outputs.attested != 'true'
+        uses: actions/download-artifact@v4
         with:
-          python-version: '3.13'
-      - name: Install coverage.py for the real-report integration test
-        if: *verify-code
-        run: python3 -m pip install -r requirements-test.txt
+          pattern: native-trace-*
+          path: .clouseau-work/verification-runs
+          merge-multiple: true
+      # Each gate result comes from its parallel job; a failed or cancelled job fails the step under its original name.
       - name: Enforce 100% line and branch coverage
         if: *verify-code
-        run: ./scripts/verify-coverage
+        env:
+          RESULT: ${{ needs.coverage.result }}
+        run: test "$RESULT" = success
       - name: Test approval policy
         if: *verify-code
-        uses: ./
-        with:
-          operation: test
+        env:
+          RESULT: ${{ needs.test-approval-policy.result }}
+        run: test "$RESULT" = success
       - name: Test distributable action without Git metadata
         if: *verify-code
-        shell: bash
-        run: ./scripts/verify-archive
+        env:
+          RESULT: ${{ needs.archive.result }}
+        run: test "$RESULT" = success
       - name: Test workflow security
         if: *verify-code
-        run: |
-          npm ci --prefix .github/tests --ignore-scripts --no-audit --no-fund
-          npm test --prefix .github/tests
+        env:
+          RESULT: ${{ needs.workflow-security.result }}
+        run: test "$RESULT" = success
       # The engine's own self-tests and the review-semantics declarations run whatever a receipt says: no receipt attests them.
       # Of the setup above, only the checkout and Node setup (`self-test-code`, which never reads `attested`) always run; the
       # Python setup and the coverage.py install are `verify-code` steps, skipped with the other receipt-covered steps under an
@@ -579,7 +643,7 @@ jobs:
   request-reassessment:
     if: >-
       (github.event_name == 'issue_comment' && github.event.issue.pull_request && (startsWith(github.event.comment.body, '/approve-intent ') || startsWith(github.event.comment.body, '/hosted-review '))) ||
-      (github.event_name == 'workflow_dispatch' && inputs.pull_request != '' && !inputs.evaluate_acceptance)
+      (github.event_name == 'workflow_dispatch' && inputs.pull_request != '')
     runs-on: ubuntu-latest
     timeout-minutes: 3
     # issues and pull-requests write only for the notice that a requested reassessment could not be requested. Commenting on a

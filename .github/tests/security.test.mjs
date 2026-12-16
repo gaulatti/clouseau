@@ -44,10 +44,10 @@ test('the fork guard and the credential boundary cannot silently disappear from 
   } finally {repair.if = original;}
   const config = JSON.parse(readFileSync(new URL('../clouseau.json', import.meta.url), 'utf8'));
   assert.ok(config.verification.steps.includes('Test workflow security'));
-  const step = workflow.jobs.verify.steps.find(step => step.name === 'Test workflow security');
+  const step = workflow.jobs['workflow-security'].steps.find(step => step.name === 'Test workflow security');
   assert.match(step.run, /npm test/);
-  // A receipt-covered step: it takes the same guard as the coverage gate, the one the attested decision can skip.
-  assert.equal(step.if, workflow.jobs.verify.steps.find(step => step.name === 'Enforce 100% line and branch coverage').if);
+  // A receipt-covered job: it takes the same guard as the coverage gate, the one the attested decision can skip.
+  assert.equal(workflow.jobs['workflow-security'].if, workflow.jobs.coverage.if);
   for (const [name, job] of Object.entries(workflow.jobs)) {
     if (name !== 'apply-repair') assert.ok(!JSON.stringify(job).includes('secrets.DEPLOYMENT_TOKEN'), name);
   }
