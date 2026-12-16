@@ -25,7 +25,11 @@ const MAX_NOTED_TAGS = 10;
 const tagOf = row => row.split(':')[0];
 const noteIgnored = (ignored, row) => {if (!IGNORED.test(row) && ignored.size < MAX_NOTED_TAGS) ignored.add(tagOf(row).slice(0, 40));};
 
-const integer = value => /^[0-9]+$/.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : fail('LCOV numbers must be nonnegative safe integers');
+// The failure keeps the existing text as its prefix and names the tag and the first 40 characters of the offending value.
+const rejectNumber = (value, tag) => fail(`LCOV numbers must be nonnegative safe integers: ${tag} ${String(value ?? '').slice(0, 40)}`);
+const integer = (value, tag) => /^[0-9]+$/.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : rejectNumber(value, tag);
+// DA hit and BRDA taken counts: digits of any length. A count past the safe range is clamped to it, so it still counts as covered.
+const count = (value, tag) => /^[0-9]+$/.test(value) ? Math.min(Number(value), Number.MAX_SAFE_INTEGER) : rejectNumber(value, tag);
 
 function parseRecord(rows, producerLines, ignored) {
   const lines = new Map();
@@ -37,13 +41,13 @@ function parseRecord(rows, producerLines, ignored) {
     const value = rest.join(':');
     if (tag === 'DA') {
       const [number, hits] = value.split(',');
-      const known = lines.get(integer(number)) ?? 0;
-      lines.set(Number(number), Math.max(known, integer(hits)));
+      const known = lines.get(integer(number, 'DA line')) ?? 0;
+      lines.set(Number(number), Math.max(known, count(hits, 'DA hits')));
     } else if (tag === 'BRDA') {
       const [line, , , taken] = value.split(',');
-      branches.push(taken === '-' ? 0 : integer(taken));
+      branches.push(taken === '-' ? 0 : count(taken, 'BRDA taken'));
       branchLines.push(line);
-    } else if (['LF', 'LH', 'BRF', 'BRH'].includes(tag)) totals[tag] = integer(value);
+    } else if (['LF', 'LH', 'BRF', 'BRH'].includes(tag)) totals[tag] = integer(value, tag);
     else noteIgnored(ignored, row);
   }
   const measured = {lines: [...lines.values()], branches};
@@ -83,7 +87,7 @@ function counters(text, sourceDirectory, cwd, detail, options = {}) {
     if (detail) {
       detail.set(file, {lines: new Map([...measured.lineMap].map(([line, hits]) => [line, hits > 0])),
         branches: measured.branches.map((hits, index) => {
-          const line = integer(measured.branchLines[index]);
+          const line = integer(measured.branchLines[index], 'BRDA line');
           return {from: line, to: line, covered: hits > 0};
         })});
     }

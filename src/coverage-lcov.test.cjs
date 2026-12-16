@@ -96,13 +96,32 @@ test('malformed, partial, foreign and ambiguous LCOV cannot claim coverage', () 
   rejects(record('src/a.cjs', {da: ['1,x']}) + record('src/b.mjs'), /nonnegative safe integers/);
   rejects(record('src/a.cjs', {da: ['1']}) + record('src/b.mjs'), /nonnegative safe integers/);
   rejects(record('src/a.cjs', {br: ['1,0,0']}) + record('src/b.mjs'), /nonnegative safe integers/);
-  rejects(record('src/a.cjs', {da: ['1,99999999999999999999']}) + record('src/b.mjs'), /nonnegative safe integers/);
+  rejects(record('src/a.cjs', {da: ['99999999999999999999,1']}) + record('src/b.mjs'), /nonnegative safe integers/);
   rejects(record('src/a.cjs', {lf: 5}) + record('src/b.mjs'), /totals do not match/);
   rejects(record('src/a.cjs', {lh: 0}) + record('src/b.mjs'), /totals do not match/);
   rejects(record('src/a.cjs', {brf: 0}) + record('src/b.mjs'), /totals do not match/);
   rejects(record('src/a.cjs', {brh: 0}) + record('src/b.mjs'), /totals do not match/);
   rejects(['SF:src/a.cjs', 'DA:1,1', 'end_of_record', ''].join('\n') + record('src/b.mjs'), /totals do not match/);
 });
+
+// A DA hit count or BRDA taken count of any digit length is measured, clamped to the safe range: a huge count is covered,
+// zero and '-' stay uncovered. Line numbers and totals stay strict, and a failure names the tag and the value.
+test('huge DA hit and BRDA taken counts are covered, zero and "-" stay uncovered, strict fields still fail', () => tree(directory => {
+  assert.deepEqual(measure(directory, both({da: ['12,18446744073709551615']})), {lines: [2, 2], branches: [2, 2]});
+  assert.deepEqual(measure(directory, both({da: ['12,0']})), {lines: [2, 1], branches: [2, 2]});
+  assert.deepEqual(measure(directory, both({da: ['0,0']})), {lines: [2, 1], branches: [2, 2]});
+  assert.deepEqual(measure(directory, both({br: ['3,0,0,18446744073709551615']})), {lines: [2, 2], branches: [2, 2]});
+  assert.deepEqual(measure(directory, both({br: ['3,0,0,-']})), {lines: [2, 2], branches: [2, 1]});
+  assert.deepEqual(measure(directory, both({br: ['3,0,0,0']})), {lines: [2, 2], branches: [2, 1]});
+  const failing = (text, expected) => assert.throws(() => measure(directory, text), expected);
+  failing(record('src/a.cjs', {da: ['18446744073709551615,1']}) + record('src/b.mjs'), /nonnegative safe integers: DA line 18446744073709551615/);
+  failing(record('src/a.cjs', {da: ['12,-1']}) + record('src/b.mjs'), /nonnegative safe integers: DA hits -1/);
+  failing(record('src/a.cjs', {lf: 'abc'}) + record('src/b.mjs'), /nonnegative safe integers: LF abc/);
+  failing(record('src/a.cjs', {br: ['3,0,0,x']}) + record('src/b.mjs'), /nonnegative safe integers: BRDA taken x/);
+  assert.throws(() => measure(directory, record('src/a.cjs', {da: [`12,${'x'.repeat(60)}`]}) + record('src/b.mjs')), error =>
+    error.message.startsWith('LCOV numbers must be nonnegative safe integers: DA hits ') &&
+    error.message.includes(`DA hits ${'x'.repeat(40)}`) && !error.message.includes('x'.repeat(41)));
+}));
 
 test('reports outside the application inventory are ignored and bad inventories fail closed', () => {
   tree(directory => {
