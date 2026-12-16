@@ -2,7 +2,7 @@ name: Clouseau
 description: Exact coverage gates and evidence-led PR intent, approval, and auto-merge
 inputs:
   operation:
-    description: verify-engine, test, coverage, attested, await-verification, verify-local, assess, gate, repair, check-provider, evaluate-review, evaluate-acceptance, request-reassessment, reconcile-base, finalize, plan-wiki, publish-wiki, or evaluate-wiki
+    description: verify-engine, test, coverage, attested, await-verification, verify-local, assess, gate, repair, check-provider, evaluate-review, request-reassessment, reconcile-base, finalize, plan-wiki, publish-wiki, or evaluate-wiki
     required: true
   wait-for-verification:
     description: Keep the read-only assessment pending until real PR verification completes
@@ -47,10 +47,10 @@ inputs:
     description: Exact opaque review-record output from the same assessment run and attempt (canonical JSON array of four bounded base64url chunks); data only
     default: ''
   provider-key:
-    description: DeepSeek API key; supply only to assess, check-provider, evaluate-review, evaluate-acceptance, plan-wiki, or evaluate-wiki
+    description: DeepSeek API key; supply only to assess, check-provider, evaluate-review, plan-wiki, or evaluate-wiki
     default: ''
   typesafe-key:
-    description: TypeSafe API key; supply only to the read-only assessment or acceptance qualification that uses Jev grading
+    description: TypeSafe API key; supply only to the read-only assessment that uses Jev grading
     default: ''
   update-token:
     description: Independent GitHub credential whose push starts normal workflows (contents write); supply only to reconcile-base and gate (optional, otherwise PRs receive a notice; the gate uses it only under the protected local_review.base_moved "update")
@@ -112,7 +112,7 @@ runs:
           *) echo 'ignore-receipt must be true or false' >&2; exit 1 ;;
         esac
         case "$CLOUSEAU_OPERATION" in
-          verify-engine|test|coverage|attested|await-verification|verify-local|assess|gate|repair|check-provider|evaluate-review|evaluate-acceptance|request-reassessment|reconcile-base|finalize|plan-wiki|publish-wiki|evaluate-wiki) ;;
+          verify-engine|test|coverage|attested|await-verification|verify-local|assess|gate|repair|check-provider|evaluate-review|request-reassessment|reconcile-base|finalize|plan-wiki|publish-wiki|evaluate-wiki) ;;
           *) echo 'Unknown Clouseau operation' >&2; exit 1 ;;
         esac
         case "$CLOUSEAU_RECORD_TRANSPORT" in
@@ -369,15 +369,6 @@ runs:
       env:
         DEEPSEEK_API_KEY: ${{ inputs.provider-key }}
       run: node test/evaluate-review.cjs
-    - name: Qualify live acceptance decisions and cost
-      if: inputs.operation == 'evaluate-acceptance'
-      shell: bash
-      working-directory: ${{ github.action_path }}
-      env:
-        DEEPSEEK_API_KEY: ${{ inputs.provider-key }}
-        TYPESAFE_API_KEY: ${{ inputs.typesafe-key }}
-        CLOUSEAU_EVALUATION_PATH: ${{ github.workspace }}/work/acceptance-evaluation.json
-      run: node test/evaluate-acceptance.cjs
     - name: Request trusted metadata reassessment
       if: inputs.operation == 'request-reassessment'
       uses: actions/github-script@v7

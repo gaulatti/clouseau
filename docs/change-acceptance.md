@@ -112,7 +112,7 @@ per-case route plus reference adjudication; 64 allows bounded source discovery
 and transport recovery. The earlier 48-request run is retained as incomplete.
 `CLOUSEAU_EVALUATION_REQUEST_LIMIT=0` verifies the guard without making a provider
 request. Exhausting the budget fails qualification and retains the case evidence.
-`resume_evaluation` reuses completed qualification work only when source, policy,
+A manual replay (`CLOUSEAU_EVALUATION_REPLAY_PATH`) reuses completed qualification work only when source, policy,
 routing, rubric and request meanings match. Completed scores and blockers are
 revalidated and retained. Failed transport framing can reuse its original factual
 response after lossless decoding; only missing judgments make new provider calls.
@@ -267,11 +267,11 @@ technical finding's path from a concrete changed-source anchor. Atomic defect
 grading always receives that causal anchor together with the factor's citations.
 These fields cannot be invented independently by a model.
 
-Use the `evaluate-acceptance` action operation with both provider keys for the
+Run `node test/evaluate-acceptance.cjs` manually with both provider keys for the
 read-only eight-case qualification, including multi-file maintenance with executed
 tests and corresponding documentation. Its complete artifact is written to
-`work/acceptance-evaluation.json` in the caller's workspace; upload it with an
-`always()` step. Passing synthetic cases is qualification evidence, not proof of
+`work/acceptance-evaluation.json` in the working directory. No workflow runs this
+qualification. Passing synthetic cases is qualification evidence, not proof of
 a genuine unattended merge or automatic repair.
 The known-defect case requires a separate bounded Jev adjudication against its
 frozen trigger, causal regression and forbidden outcome. An unrelated blocking

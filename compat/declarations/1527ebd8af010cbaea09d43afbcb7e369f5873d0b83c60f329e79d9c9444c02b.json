@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "decision": "compatible",
+  "changes": [
+    {
+      "path": "action.yml",
+      "mode": 0,
+      "sha256": "55b63d1fea1abda5b55b067084c5e967814916fe313bdb503a4d296e4ffdce8d"
+    }
+  ]
+}

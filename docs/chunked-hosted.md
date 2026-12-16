@@ -121,5 +121,5 @@ the figures to your own models and raise the caps in protected configuration to 
 * GitHub omits the patch of a very large diff. A changed file without a patch is still "Changed-file evidence is incomplete"
   (`changed_files_incomplete`); that is a GitHub limit, not a size policy of Clouseau.
 * The unit prompts and the DeepSeek tool schemas are exercised with fakes only. Qualify the route with
-  `evaluate-acceptance` against the real provider before enabling it for a repository.
+  `node test/evaluate-acceptance.cjs`, run manually against the real provider (no workflow runs it), before enabling it for a repository.
 * Recorded grading provenance names the local grading seam (`local-harness`); the model is in the usage entries.

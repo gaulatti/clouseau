@@ -67,7 +67,6 @@ for the version 2 policy configuration.
 | `verify-local` | `config`, eligible published signed receipt | Validate local evidence and independent CI with zero AI calls; missing or invalid evidence holds |
 | `gate` | `config`, `assessment`, optional `pull-request`, optional `update-token` | Validate protection, arm auto-merge, request owner review, or approve a verified revision; under the protected `local_review.base_moved: "update"`, merge a moved base into the branch with `update-token` instead of holding ([local review](docs/local-review.md#base-moved-hold-or-update-opt-in)) |
 | `repair` | v2 `config`, `assessment`, this run's record artifacts, independent `repair-token` | Validate and reserve one bounded correction, then push a new internal PR revision requiring fresh CI/review |
-| `evaluate-acceptance` | `provider-key`, `typesafe-key` | Execute six fixed qualification fixtures, investigate with real models, compare DeepSeek and Jev grading plus whole-review cost; retain evidence without GitHub writes |
 | `evaluate-review` | `provider-key` | Evaluate the real model on fixed maintenance, product-drift, and test-fakery cases; no GitHub writes |
 | `check-provider` | `provider-key` | Verify the key shape (no whitespace, line break or quotes), DeepSeek authentication and JSON output without touching a PR |
 | `reconcile-base` | `config`, optional `update-token` | When the base moved (a push for human merges; a completed `pull_request_target` review run of a now-merged PR, a schedule or a dispatch for bot merges, which raise no push event), update (with an independent credential) or post a needs-branch-update notice on every approved PR it left behind; approves and merges nothing |
@@ -540,8 +539,8 @@ machinery, deceptive tests, a dismissed false allegation and unavailable materia
 context. Each case has an expected disposition and an evidence-based rationale.
 A blocking verdict on an unrelated issue does not qualify the known-defect case.
 
-`node test/evaluate-acceptance.cjs` performs live judgment qualification using the
-existing provider credentials and routes. `CLOUSEAU_EVALUATION_GRADERS` selects
+`node test/evaluate-acceptance.cjs` is a manual, live judgment qualification run with
+the existing provider credentials and routes. No workflow runs it. `CLOUSEAU_EVALUATION_GRADERS` selects
 `deepseek`, `typesafe` or `routed` (comma-separated for comparisons). Optional
 `CLOUSEAU_EVALUATION_CASES` selects named diagnostic cases; such a partial run does
 not qualify a replacement. Output records the corpus and protocol fingerprints,
