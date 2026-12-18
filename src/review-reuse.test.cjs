@@ -1,7 +1,9 @@
 'use strict';
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
+const {memoryFs, install} = require('../test/memory-fs.cjs');
+let fs;
+require('node:test').beforeEach(t => {fs = memoryFs(); install(t, fs);});
 const os = require('node:os');
 const path = require('node:path');
 const {createReuse, keyOf, neutral, PREFIX} = require('./review-reuse.cjs');

@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "decision": "compatible",
+  "changes": [
+    {
+      "path": "scripts/check-unit-boundary.cjs",
+      "mode": 0,
+      "sha256": "80b415713db882e3fdb13da28556a358b168f03ed703145040435cd68ca1b860"
+    }
+  ]
+}

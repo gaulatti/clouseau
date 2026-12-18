@@ -4,6 +4,8 @@ const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const {DELAYS_MS, TransientExhausted, isTransient, retryTransient} = require('./transient-retry.cjs');
 
+require('node:test').beforeEach(t => t.mock.method(Date, 'now', () => 1700000000000));
+
 const HEAD = 'a'.repeat(40);
 const http = (status, message = 'failure', headers = {}) => Object.assign(new Error(message), {status, response: {headers}});
 
@@ -62,10 +64,11 @@ test('a non-transient failure is rethrown unchanged on the first attempt without
   assert.equal(calls, 1);
 });
 
-test('the default wait is real time and the default report is silent', async () => {
-  const started = Date.now();
+test('the default wait uses the mocked timer and the default report is silent', async t => {
+  const waits = [];
+  t.mock.method(global, 'setTimeout', (callback, ms) => {waits.push(ms); callback();});
   let calls = 0;
   await retryTransient(async () => {if (++calls === 1) throw http(500);}, {operation: 'op', head: HEAD, delays: [5]});
   assert.equal(calls, 2);
-  assert.ok(Date.now() - started >= 4);
+  assert.deepEqual(waits, [5]);
 });

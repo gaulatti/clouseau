@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "pretest": "node ../../scripts/check-unit-boundary.cjs",
     "test": "node --test *.test.mjs"
   },
   "devDependencies": {

@@ -6,8 +6,8 @@ const cp = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const {patchOf} = require('./acceptance.cjs');
-const {MARGIN, SegmentError, escaped, chunks, piecesOf, segmentCosts, segmentView} = require('./file-segments.cjs');
+const {patchOf} = require('../../src/acceptance.cjs');
+const {MARGIN, SegmentError, escaped, chunks, piecesOf, segmentCosts, segmentView} = require('../../src/file-segments.cjs');
 
 const HEAD = 'a'.repeat(40), BASE = 'b'.repeat(40);
 const source = (name, content, ref) => ({path: name, ref, authority: 'untrusted', kind: 'source', content});

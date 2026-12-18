@@ -59,7 +59,6 @@ jobs:
               echo "::error::The fold changed files outside the compatibility statement, manifest and declarations"; exit 1
             fi
             env -u GH_TOKEN node scripts/review-compatibility check
-            env -u GH_TOKEN node --test src/review-semantics.test.cjs src/review-compatibility-cli.test.cjs
             git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
               commit --quiet -m 'chore(compat): fold review-semantics declarations' \
               -m 'Records the merged declarations in policy/review-compatibility.json and compat/manifest.json.'

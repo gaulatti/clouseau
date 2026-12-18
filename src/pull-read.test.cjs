@@ -5,6 +5,7 @@
 
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
+require('node:test').beforeEach(t => t.mock.method(Date, 'now', () => 1700000000000));
 const {readPull, TOO_MANY} = require('./pull-read.cjs');
 const {createPolicy} = require('./policy.cjs');
 const {classify, apiErrorReason, body, NEXT_STEPS} = require('./incomplete.cjs');

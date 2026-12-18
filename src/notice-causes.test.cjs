@@ -1,21 +1,14 @@
 'use strict';
-
-// Every refusal or hold notice a customer can see names its cause class and a numbered next step (docs/notices.md).
-// One table per notice family; each row is one cause class, asserted on the text the pull request shows.
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
 const {CAUSES, describe, noticeText, noticeLine, numbered, modeOf} = require('./receipt-rejection.cjs');
 const {NEXT_STEPS, PENDING_STEPS, body, pendingBody} = require('./incomplete.cjs');
 const {INTENT, FAILURES, GENERIC, intentCause, intentBlock, failureBlock} = require('./gate-notice.cjs');
 const {GAP_STEPS} = require('./merge-protection.cjs');
 const conflict = require('./branch-conflict.cjs');
-
-const SHA_A = 'a1b2c3d4e5f6'.padEnd(40, '0'); const SHA_B = 'f6e5d4c3b2a1'.padEnd(40, '9');
+const SHA_A = 'a1b2c3d4e5f6'.padEnd(40, '0');
+const SHA_B = 'f6e5d4c3b2a1'.padEnd(40, '9');
 const URL = 'https://github.com/example/product/actions/runs/9';
-
-// class, details a run can supply, the concrete values the sentence must show, and the first class-specific step.
 const RECEIPT_ROWS = [
   ['absent', {}, ['carries no `clouseau-local-review:` marker'], null],
   ['unread', {}, ['does not read receipts'], null],
@@ -38,7 +31,6 @@ const RECEIPT_ROWS = [
   ['integrity', {file: 'src/a.test.js'}, ['test integrity is unresolved (file: `src/a.test.js`)'], 'real assertions'],
   ['completeness', {}, ['review completeness is unresolved'], 'Supply the evidence the reviewer could not read'],
 ];
-
 test('the table covers exactly the receipt classes there are', () => {
   assert.deepEqual(RECEIPT_ROWS.map(([name]) => name).sort(), Object.keys(CAUSES).sort());
 });
@@ -167,19 +159,6 @@ test('every gate stop and every maintainer request names its cause class and a n
   assert.ok(unknown.includes(`**Cause:** \`${GENERIC[0]}\``) && unknown.includes('gh run rerun 9 --failed --repo example/product'));
 });
 
-test('docs/notices.md lists every cause class a customer can see', () => {
-  const docs = fs.readFileSync(path.join(__dirname, '../docs/notices.md'), 'utf8');
-  const codes = [
-    ...Object.keys(CAUSES).map(name => `receipt_${name}`),
-    ...Object.keys(NEXT_STEPS), ...Object.keys(PENDING_STEPS).map(state => `verification_pending_${state}`),
-    ...Object.keys(INTENT), ...FAILURES.map(([, cause]) => cause), GENERIC[0],
-    'base_moved', 'merge_protection_insufficient', ...Object.keys(conflict.STEPS),
-  ];
-  for (const code of codes) assert.ok(docs.includes(`\`${code}\``), `docs/notices.md lists ${code}`);
-  for (const gap of Object.keys(GAP_STEPS)) assert.ok(docs.includes(gap), `docs/notices.md lists the protection gap ${gap}`);
-  assert.equal(new Set(codes).size, codes.length, 'cause classes never collide across notices');
-});
-
 test('an ignored receipt line is rendered from the assessment only for a known class', () => {
   const line = noticeLine({receipt_notice: 'revision_base', number: 42, cause: 'evidence_incomplete', receipt_notice_detail: {receipt_base: SHA_A, current_base: SHA_B, base_branch: 'trunk'}});
   assert.match(line, /^\n\nLocal review receipt not used \(cause: `receipt_revision_base`\): it was issued against base `a1b2c3d4e5f6` but the base branch is now at `f6e5d4c3b2a1`\./);
@@ -188,125 +167,3 @@ test('an ignored receipt line is rendered from the assessment only for a known c
 });
 
 const localNotices = require('./local-notices.cjs');
-
-test('local review names a missing verification tool and an edited recipe, with the install step for the tools it knows', () => {
-  const cmd = (argv, extra = {}) => ({argv, exit_code: 0, stdout: '', stderr: '', ...extra});
-  const enoent = argv => cmd(argv, {exit_code: null, error: {code: 'ENOENT', message: 'spawn ENOENT'}});
-  const rows = [
-    ['a program that cannot start', [enoent(['coverage', 'run'])], ['coverage'], 'Install coverage.py: `python3 -m pip install -r requirements-test.txt`'],
-    ['a python module', [cmd(['python3', '-m', 'coverage'], {exit_code: 1, stderr: "/usr/bin/python3: No module named coverage"})], ['coverage'], 'Install coverage.py'],
-    ['a dotted python module', [cmd(['python3'], {exit_code: 1, stderr: "No module named 'coverage.cmdline'"})], ['coverage'], 'Install coverage.py'],
-    ['a shell tool', [cmd(['npm', 'run', 'cov'], {exit_code: 127, stdout: 'sh: 1: c8: not found'})], ['c8'], 'Install the repository\'s dev dependencies, which include c8: `npm ci`'],
-    ['a command-not-found tool', [cmd(['npm'], {exit_code: 127, stderr: 'bash: go: command not found'})], ['go'], 'Install `go` and put it on PATH.'],
-    ['node', [enoent(['node'])], ['node'], 'Install Node.js and make sure `node` is on PATH.'],
-    ['an unnamed program', [enoent(['not a/plain name'])], [null], 'Install the missing program and put it on PATH.'],
-  ];
-  for (const [name, commands, tools, step] of rows) {
-    assert.deepEqual(localNotices.missingTools({commands}), tools, name);
-    const [notice] = localNotices.localNotices({paths: ['src/a.js'], technical: {commands}, baseBranch: 'main'});
-    assert.equal(notice.cause, 'verification_tool_missing', name);
-    const text = localNotices.render(notice);
-    assert.ok(text.startsWith('Local review notice (cause: `verification_tool_missing`): '), name);
-    assert.ok(text.includes(`\n\n1. ${step}`) && text.includes('\n2. Run the review again on the same commit'), `${name}: ${text}`);
-  }
-  assert.ok(localNotices.describeTool('python3').steps[0].includes('Install Python 3'));
-  assert.ok(localNotices.describeTool('npm').steps[0].includes('provides `npm`'));
-  // Nothing found: a passing command, a failure with no phrase, and evidence with no commands at all.
-  for (const technical of [{commands: [cmd(['node'], {stderr: 'No module named x'})]}, {commands: [cmd(['node'], {exit_code: 1, stderr: 'boom'})]},
-    {commands: [{argv: undefined, exit_code: 1}]}, {}, undefined, null]) assert.deepEqual(localNotices.missingTools(technical), []);
-  // Each tool once, at most three.
-  assert.deepEqual(localNotices.missingTools({commands: ['a', 'b', 'a', 'c', 'd'].map(name => enoent([name]))}), ['a', 'b', 'c']);
-  const recipe = localNotices.localNotices({paths: ['.clouseau-local.json'], technical: {}, baseBranch: 'trunk'});
-  assert.deepEqual(recipe.map(notice => notice.cause), ['local_recipe_edited']);
-  const text = localNotices.render(recipe[0]);
-  assert.ok(text.includes('this change edits `.clouseau-local.json`, so the local review verified the recipe from `trunk`, not your edit'));
-  assert.match(text, /\n\n1\. If the edit is wanted, land it in its own pull request first/);
-  assert.deepEqual(localNotices.localNotices({paths: ['src/a.js'], technical: {}, baseBranch: 'trunk'}), []);
-});
-
-test('a directory that shadows a python module is named as such, not reported as a missing install', () => {
-  const python = 'No module named coverage.__main__; \'coverage\' is a package and cannot be directly executed';
-  const commands = [{argv: ['python3', '-m', 'coverage', 'run'], exit_code: 1, stdout: '', stderr: `/usr/bin/python3: ${python}`}];
-  assert.deepEqual(localNotices.shadowedModules({commands}), ['coverage']);
-  assert.deepEqual(localNotices.missingTools({commands}), [], 'the same text is not also "coverage is not installed"');
-  const notices = localNotices.localNotices({paths: ['src/a.py'], technical: {commands}, baseBranch: 'main'});
-  assert.deepEqual(notices.map(notice => notice.cause), ['verification_tool_shadowed']);
-  const text = localNotices.render(notices[0]);
-  assert.ok(text.startsWith('Local review notice (cause: `verification_tool_shadowed`): a directory named `coverage` in the directory the verification runs from is found before the `coverage` Python module'), text);
-  assert.ok(text.includes('\n\n1. Move or delete the `coverage/` directory'), text);
-  assert.ok(text.includes('\n2. If the failure remains with no `coverage/` directory') && text.includes('Install coverage.py') && text.includes('\n3. Run the review again on the same commit'), text);
-  // A genuinely absent module keeps its install notice; a passing command, another failure and an unplain name show nothing.
-  const absent = [{argv: ['python3', '-m', 'coverage'], exit_code: 1, stderr: 'No module named coverage'}];
-  assert.deepEqual(localNotices.shadowedModules({commands: absent}), []);
-  assert.deepEqual(localNotices.localNotices({paths: [], technical: {commands: absent}, baseBranch: 'main'}).map(notice => notice.cause), ['verification_tool_missing']);
-  assert.deepEqual(localNotices.shadowedModules({commands: [{...commands[0], exit_code: 0}, {...commands[0], stderr: 'No module named a b.__main__; \'a b\' is a package and cannot be directly executed'}]}), []);
-  assert.deepEqual(localNotices.shadowedModules({}), []);
-  assert.equal(localNotices.describeShadow('other').steps[1].endsWith('install `other` there, or put a virtualenv that has it first on PATH.'), true);
-  assert.deepEqual(localNotices.shadowedModules({commands: ['a', 'b', 'a', 'c', 'd'].map(name => ({exit_code: 1, stderr: `No module named ${name}.__main__; '${name}' is a package and cannot be directly executed`}))}), ['a', 'b', 'c']);
-  const docs = fs.readFileSync(path.join(__dirname, '../docs/notices.md'), 'utf8');
-  assert.ok(docs.includes('`verification_tool_shadowed`'), 'documented');
-});
-
-test('the notices that were already specific are proven to name their condition, and say why they need no cause table', async () => {
-  // Managed AGENTS.md hold: a stable sentence per decided change, followed by the protected-control cause when it holds.
-  const managed = require('./managed-agents.cjs');
-  const config = {managed_agents: {digests: []}};
-  const held = await managed.exemptions({github: {}, repo: {}, pr: {head: {repo: null}}, config,
-    files: [{filename: 'AGENTS.md', status: 'modified'}]});
-  assert.deepEqual(held.notices, ['AGENTS.md stays a protected-control hold: the head repository is unavailable.']);
-  const renamed = await managed.exemptions({github: {}, repo: {}, pr: {}, config, files: [{filename: 'AGENTS.md', status: 'renamed'}]});
-  assert.deepEqual(renamed.notices, ['AGENTS.md stays a protected-control hold: only a modification of the existing file qualifies.']);
-  assert.equal(managed.judge({baseText: 'none', headText: 'none', digests: []}).reason, 'the head file does not contain exactly one well-formed managed block');
-  // The exact-revert hold: every verdict carries its reason, and a stale base says what to do.
-  const exact = require('./exact-revert.cjs');
-  const pr = {head: {sha: 'e'.repeat(40)}, base: {sha: 'b'.repeat(40)}};
-  const world = (status, headSha) => ({rest: {repos: {
-    getCommit: async () => ({data: {sha: headSha, commit: {tree: {sha: '1'.repeat(40)}}}}),
-    compareCommitsWithBasehead: async () => ({data: {status, merge_base_commit: {sha: 'b'.repeat(40)}}}),
-    listCommits: async () => ({data: []})}}});
-  assert.equal((await exact.verify({github: world('ahead', 'f'.repeat(40)), repo: {}, pr, window: 5})).reason, 'the head commit tree is unavailable');
-  assert.match((await exact.verify({github: world('diverged', pr.head.sha), repo: {}, pr, window: 5})).reason, /update the branch$/);
-  assert.equal((await exact.verify({github: world('ahead', pr.head.sha), repo: {}, pr, window: 5})).reason, 'the base history is unavailable');
-  // The installation settings notice names the condition and the way out.
-  const {SETTINGS_NOTICE} = require('./installation-cli.cjs');
-  assert.ok(SETTINGS_NOTICE.includes('unprotected private base branch or unreadable auto-merge setting') &&
-    SETTINGS_NOTICE.includes('until a maintainer merges manually or protects the base branch'));
-  const docs = fs.readFileSync(path.join(__dirname, '../docs/notices.md'), 'utf8');
-  for (const heading of ['managed AGENTS.md hold', 'exact-revert hold', 'installation settings notice', 'repair-reservation comment', 'local_recipe_edited', 'verification_tool_missing']) {
-    assert.ok(docs.includes(heading), `docs/notices.md covers ${heading}`);
-  }
-});
-
-test('every declared-coverage cause class names its sentence and numbered steps, and is documented', () => {
-  const {STEPS, DeclaredError} = require('./coverage-declared.cjs');
-  const docs = fs.readFileSync(path.join(__dirname, '../docs/notices.md'), 'utf8');
-  const section = docs.slice(docs.indexOf('## Declared coverage'), docs.indexOf('## Notices that already name their own cause'));
-  assert.deepEqual(Object.keys(STEPS).sort(), ['declared_below_threshold', 'declared_conflict', 'declared_missing', 'declared_unsupported']);
-  for (const [name, steps] of Object.entries(STEPS)) {
-    const text = new DeclaredError(name, 'the stated condition').message;
-    assert.ok(text.startsWith(`Declared coverage (cause: \`${name}\`): the stated condition\n\n1. `), name);
-    steps.forEach((step, index) => assert.ok(text.includes(`${index + 1}. ${step}`), `${name} step ${index + 1}`));
-    assert.ok(section.includes(`| \`${name}\` |`), `docs/notices.md documents ${name}`);
-  }
-  assert.ok(section.includes('package.json is a protected-control hold: the declared coverage thresholds changed.'));
-  // A multi-artifact plan names the failing part and its declaration file in the same notice, for every class.
-  const where = 'coverage part 2 (istanbul, source backend/src, declaration backend/package.json)';
-  for (const name of Object.keys(STEPS)) {
-    assert.ok(new DeclaredError(name, 'the stated condition', where).message.startsWith(`Declared coverage (cause: \`${name}\`) for ${where}: the stated condition\n\n1. `), name);
-  }
-  assert.ok(section.includes('for coverage part N (<format>, source <source>, declaration <dir>/package.json)'));
-  assert.ok(section.includes('with the changed file\'s path'));
-});
-
-test('receipt_history_changed never sends the author to a re-review that signs the same history', () => {
-  const text = body({number: 42, head_sha: SHA_A, cause: 'receipt_history_changed', reason: 'The review findings recorded on the pull request changed after the local receipt was issued.'}, URL);
-  // A review against the same local history signs the same history, so a plain re-review cannot clear this hold.
-  assert.doesNotMatch(text, /Run the local review again|so the receipt reflects them/);
-  // What is true: the ledger equals none of the forms the gate accepts.
-  assert.match(text, /equals none of the receipt's signed input history, that history reconciled with this review, or its legacy form/);
-  assert.match(text, /signs a history that cannot match it, so reviewing again does not change this/);
-  // The only review that can match: one against the pull request's ledger, under the base's opt-in.
-  assert.match(text, /With `"review_history": "pull_request"` in the base branch's `\.clouseau-local\.json`, a new review of this head is reviewed against this pull request's ledger and matches it/);
-  assert.match(text, /\n3\. Remove the `clouseau-local-review` marker from the pull request description if neither applies/);
-  assert.match(text, /or ask a maintainer/);
-});

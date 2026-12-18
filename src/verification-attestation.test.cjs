@@ -2,13 +2,22 @@
 
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
+const {memoryFs, install} = require('../test/memory-fs.cjs');
+let fs;
+require('node:test').beforeEach(t => {fs = memoryFs(); install(t, fs); t.mock.method(require('./acceptance-controller.cjs'), 'policyDigest', () => 'mock-policy');});
 const os = require('node:os');
 const path = require('node:path');
 const attestation = require('./verification-attestation.cjs');
 const gate = require('./coverage-gate.cjs');
 const receipts = require('./local-receipt.cjs');
 const {digest} = require('./acceptance.cjs');
+
+require('./config.cjs');
+require('./coverage-changed.cjs');
+require('./coverage-plan.cjs');
+require('./acceptance-controller.cjs');
+require('./pull-read.cjs');
+require('./transient-retry.cjs');
 
 const BASE = 'b'.repeat(40);
 const HEAD = 'a'.repeat(40);
@@ -20,8 +29,7 @@ function scratch(t) {
   return root;
 }
 // A private work root so refusal cases never create the real home state directory.
-const WORK = fs.mkdtempSync(path.join(os.tmpdir(), 'clouseau-attestation-work-'));
-process.on('exit', () => fs.rmSync(WORK, {recursive: true, force: true}));
+const WORK = '/mock/work';
 const command = (extra = {}) => ({argv: ['run', 'tests'], exit_code: 0, ...extra});
 const technical = (extra = {}) => ({commands: [command()], verification_status: 'passed', local_config_digest: digest(recipe),
   coverage: {status: 'exact', passed: true, artifact_freshness: 'observed_current_run'}, ...extra});
@@ -90,6 +98,7 @@ test('changed_lines measures the base revision in a clean worktree and removes i
 test('without a stated root the base checkout goes under the home state directory, never the system temp directory', t => {
   const home = scratch(t);
   const tmp = fs.realpathSync(os.tmpdir());
+  t.mock.method(os, 'homedir', () => process.env.HOME);
   const previous = process.env.HOME; process.env.HOME = home;
   t.after(() => {process.env.HOME = previous;});
   t.mock.method(gate, 'measurePlan', () => ({totals: {lines: [1, 1], branches: [0, 0]}}));

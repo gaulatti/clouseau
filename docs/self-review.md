@@ -2,7 +2,10 @@
 
 The repository's local recipe runs the existing exact native Node
 coverage gate, a Git-free archive test, and the workflow security/contract
-suite. Use Node 22 and `requirements-test.txt` (coverage.py, used only by one real-report integration test), matching CI. Run the
+suite. Use Node 22, matching CI. The coverage.py, LCOV and Cobertura
+filesystem integration fixtures live under `test/integration/`; they remain in
+the repository and are not invoked by CI. Install `requirements-test.txt` only
+when regenerating the coverage.py reports. Run the
 global `clouseau review` command from a clean committed candidate. The accepted
 base supplies the recipe and public signer enrollment; neither is trusted merely
 because it appears on a proposed branch.
@@ -19,9 +22,8 @@ configuration still lists only the formats in the coverage plan. Coverage never 
 a technical approval or merge on its own: independent CI continues to enforce the existing
 native exact-coverage command and all other named checks.
 
-`scripts/verify-coverage` first checks that `python3 -m coverage` works and exits 2 with an
-install hint when it does not, so a missing coverage.py is reported as a setup error rather than
-a failed fixture test.
+`scripts/verify-coverage` runs unit tests with mocked dependencies and does
+not require Python or coverage.py.
 
 The existing CI policy predates the local recipe. Generic first-install mode
 must not treat that policy as absent. Enroll the proposed recipe and public key

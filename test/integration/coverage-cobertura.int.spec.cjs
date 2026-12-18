@@ -5,17 +5,17 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const cp = require('node:child_process');
-const gate = require('./coverage-gate.cjs');
-const adapter = require('./coverage-cobertura.cjs');
-const {coverageParts} = require('./coverage-plan.cjs');
-const {readLocalConfig} = require('./local-git.cjs');
-const {validPartShape} = require('./coverage-util.cjs');
-const {scopeFor} = require('./coverage-scope.cjs');
-const {candidates} = require('./coverage-istanbul.cjs');
-const declared = require('./coverage-declared.cjs');
+const gate = require('../../src/coverage-gate.cjs');
+const adapter = require('../../src/coverage-cobertura.cjs');
+const {coverageParts} = require('../../src/coverage-plan.cjs');
+const {readLocalConfig} = require('../../src/local-git.cjs');
+const {validPartShape} = require('../../src/coverage-util.cjs');
+const {scopeFor} = require('../../src/coverage-scope.cjs');
+const {candidates} = require('../../src/coverage-istanbul.cjs');
+const declared = require('../../src/coverage-declared.cjs');
 
 // Deliberately schema-derived, not native Coverlet output; see the fixture README.
-const FIXTURES = path.join(__dirname, '..', 'test/fixtures/cobertura');
+const FIXTURES = path.join(__dirname, '..', 'fixtures/cobertura');
 const load = (name = 'full') => fs.readFileSync(path.join(FIXTURES, name + '.xml'), 'utf8');
 function tree(run) {
   const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'clouseau-cobertura-')));
@@ -192,7 +192,7 @@ test('real CLI and v2 plans read XML as text and enforce exact counts end to end
   fs.writeFileSync(path.join(directory, 'full.xml'), load());
   fs.writeFileSync(path.join(directory, 'partial.xml'), load('partial'));
   fs.writeFileSync(path.join(directory, 'recipe.json'), JSON.stringify(recipe([part])));
-  const cli = (...args) => cp.spawnSync(process.execPath, [path.join(__dirname, '../bin/coverage-gate.cjs'), ...args], {cwd: directory, encoding: 'utf8'});
+  const cli = (...args) => cp.spawnSync(process.execPath, [path.join(__dirname, '../../bin/coverage-gate.cjs'), ...args], {cwd: directory, encoding: 'utf8'});
   assert.deepEqual(gate.checkPlan([part], directory).totals, full);
   assert.deepEqual(gate.measurePlan([{...part, source_suffixes: ['.cs']}], directory, new Map()).totals, full);
   assert.throws(() => gate.checkPlan([{...part, report: 'partial.xml'}], directory), /uncovered lines/);
@@ -236,7 +236,7 @@ test('changed-line and declared per-file consumers use Cobertura detail and pres
 }));
 
 test('the local v2 recipe records fresh Cobertura measurements, partial counts and missing inventory honestly', () => tree(directory => {
-  const {executeVerification} = require('./local-cli.cjs');
+  const {executeVerification} = require('../../src/local-cli.cjs');
   const config = {...recipe([part]), verification: [[process.execPath, '-e', "require('node:fs').copyFileSync('input.xml', 'full.xml')"]]};
   const verify = () => executeVerification({directory, config, log: null});
   // Copying schema-derived evidence tests the integration, not native Coverlet qualification.

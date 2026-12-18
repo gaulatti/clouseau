@@ -5,14 +5,14 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const cp = require('node:child_process');
-const {SOURCE, resolverReference, centralSource, resolveCentral, identifyEngine, verifyEngine, environmentEngine, acceptsEngine, engineEvidence, readEngineEvidence, engineContext} = require('./central-version.cjs');
-const {engineDigest} = require('./local-version.cjs');
-const {fixture} = require('../test/local-review-fixture.cjs');
-const {issueReceipt, verifyReceipt, validateTrust} = require('./local-receipt.cjs');
-const {ReceiptRejected} = require('./receipt-rejection.cjs');
-const {createPolicy} = require('./policy.cjs');
-const {verifyRecord} = require('./acceptance-controller.cjs');
-const {digest} = require('./acceptance.cjs');
+const {SOURCE, resolverReference, centralSource, resolveCentral, identifyEngine, verifyEngine, environmentEngine, acceptsEngine, engineEvidence, readEngineEvidence, engineContext} = require('../../src/central-version.cjs');
+const {engineDigest} = require('../../src/local-version.cjs');
+const {fixture} = require('../local-review-fixture.cjs');
+const {issueReceipt, verifyReceipt, validateTrust} = require('../../src/local-receipt.cjs');
+const {ReceiptRejected} = require('../../src/receipt-rejection.cjs');
+const {createPolicy} = require('../../src/policy.cjs');
+const {verifyRecord} = require('../../src/acceptance-controller.cjs');
+const {digest} = require('../../src/acceptance.cjs');
 
 const first = 'a'.repeat(40);
 const second = 'b'.repeat(40);
@@ -46,7 +46,7 @@ test('protected central main resolves once; a branch advance cannot change froze
   try {
     for (const folder of ['src', 'scripts', 'skills', 'policy', 'bin']) fs.mkdirSync(path.join(root, folder));
     fs.writeFileSync(path.join(root, 'action.yml'), 'fixture');
-    fs.writeFileSync(path.join(root, 'src/local-version.cjs'), `module.exports = require(${JSON.stringify(require.resolve('./local-version.cjs'))});`);
+    fs.writeFileSync(path.join(root, 'src/local-version.cjs'), `module.exports = require(${JSON.stringify(require.resolve('../../src/local-version.cjs'))});`);
     const engine = identifyEngine(output, root);
     assert.equal(engine.sha, first);
     assert.equal(engine.digest, engineDigest(root));
@@ -95,7 +95,7 @@ test('the bootstrap uses the frozen release digest implementation so algorithm r
     delete require.cache[require.resolve(filename)];
     fs.writeFileSync(filename, "module.exports = {engineDigest: () => 'invalid'};");
     assert.throws(() => identifyEngine(second, root), /invalid source digest/);
-    const ownRoot = path.join(__dirname, '..');
+    const ownRoot = path.join(__dirname, '../..');
     const actual = fs.existsSync(path.join(ownRoot, '.git')) ? cp.execFileSync('git', ['-C', ownRoot, 'rev-parse', 'HEAD'], {encoding: 'utf8'}).trim() : first;
     assert.equal(identifyEngine(actual).digest, engineDigest());
   } finally {fs.rmSync(root, {recursive: true, force: true});}
@@ -125,7 +125,7 @@ test('central authorization is exclusive and engine identity cannot come from a 
     assert.throws(() => verifyReceipt(bundle, {...f.expected, trust, engine: selected}), /engine mismatch.*never accepted as evidence/);
   }
   assert.throws(() => verifyReceipt(bundle, {...f.expected, trust, engine, reviewerDigest: '0'.repeat(64)}), /engine mismatch/);
-  const config = {...require('./config.cjs').loadConfig('.github/clouseau.json'), local_review: trust};
+  const config = {...require('../../src/config.cjs').loadConfig('.github/clouseau.json'), local_review: trust};
   // A central-source config without trusted run outputs grants no authority.
   assert.throws(() => createPolicy(config), /frozen engine/);
   const assessment = {engine};
@@ -198,7 +198,7 @@ test('run environment is verified against actual engine source; local-only mode 
     assert.equal(environmentEngine(), null);
     process.env.CLOUSEAU_ENGINE_DIGEST = engineDigest();
     assert.throws(() => environmentEngine(), /differs/);
-    const root = path.join(__dirname, '..');
+    const root = path.join(__dirname, '../..');
     const revision = fs.existsSync(path.join(root, '.git')) ? cp.execFileSync('git', ['-C', root, 'rev-parse', 'HEAD'], {encoding: 'utf8'}).trim() : first;
     process.env.CLOUSEAU_ENGINE_SHA = revision;
     assert.equal(environmentEngine().sha, revision);

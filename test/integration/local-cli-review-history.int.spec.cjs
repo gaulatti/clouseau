@@ -7,14 +7,14 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const {git} = require('./local-git.cjs');
-const {digest} = require('./acceptance.cjs');
-const {MARKER} = require('./acceptance-ledger.cjs');
-const {repository} = require('../test/local-git-fixture.cjs');
-const {initializeIdentity, runReview, main} = require('./local-cli.cjs');
+const {git} = require('../../src/local-git.cjs');
+const {digest} = require('../../src/acceptance.cjs');
+const {MARKER} = require('../../src/acceptance-ledger.cjs');
+const {repository} = require('../local-git-fixture.cjs');
+const {initializeIdentity, runReview, main} = require('../../src/local-cli.cjs');
 
 const SLUG = 'example/local-fixture';
-const fixtureInstallation = () => ({sha: 'e'.repeat(40), digest: require('./local-version.cjs').engineDigest(), clean: true});
+const fixtureInstallation = () => ({sha: 'e'.repeat(40), digest: require('../../src/local-version.cjs').engineDigest(), clean: true});
 const finding = (key, extra = {}) => ({id: key.repeat(64), kind: 'technical', blocking: false, state: 'advisory_closed',
   title: `Fictional finding ${key}`, path: 'src/handler.js', cause: `Cause ${key}.`, obligation: `Settle ${key}.`, ...extra});
 const ledger = (findings, number = 7) => ({id: 900, user: {login: 'github-actions[bot]', type: 'Bot'}, body: `${MARKER}\n## Clouseau\n` +
@@ -200,7 +200,7 @@ test('with review_history, --pr reads the attested pull request\'s ledger instea
   const state = scratch();
   try {
     const identity = initializeIdentity(state, 'fixture-maintainer');
-    const config = {...require('../test/fixtures/config.json'), version: 2, repository_policy: 'AGENTS.md', readme: 'README.md',
+    const config = {...require('../fixtures/config.json'), version: 2, repository_policy: 'AGENTS.md', readme: 'README.md',
       acceptance: {examiner: 'deepseek-flash', challenger: 'deepseek-v4-pro', grader: 'routed', grading_model: 'deepseek-flash', repair_attempts: 2},
       local_review: {mode: 'optional', reviewer_digest: 'e'.repeat(64), max_age_seconds: 3600, keys: [identity.public_identity], attest: {authors: ['dependabot[bot]']}}};
     await repository(async f => {

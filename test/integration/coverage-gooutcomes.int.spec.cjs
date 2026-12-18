@@ -5,13 +5,13 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const gate = require('./coverage-gate.cjs');
-const plan = require('./coverage-plan.cjs');
-const declared = require('./coverage-declared.cjs');
+const gate = require('../../src/coverage-gate.cjs');
+const plan = require('../../src/coverage-plan.cjs');
+const declared = require('../../src/coverage-declared.cjs');
 
 // The reports are real tools/goinstr output (Go 1.27.3) for test/fixtures/go-outcomes/app: `full` is the whole
 // suite on the host and a windows build, `partial` runs three tests, `host-only` omits the windows build.
-const FIXTURES = path.join(__dirname, '..', 'test', 'fixtures', 'go-outcomes');
+const FIXTURES = path.join(__dirname, '..', 'fixtures', 'go-outcomes');
 const load = name => JSON.parse(fs.readFileSync(path.join(FIXTURES, `${name}.json`), 'utf8'));
 const withTree = run => {
   const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'clouseau-gooutcomes-')));

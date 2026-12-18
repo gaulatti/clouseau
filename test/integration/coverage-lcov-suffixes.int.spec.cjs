@@ -6,10 +6,10 @@ const cp = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const gate = require('./coverage-gate.cjs');
-const {coverageParts} = require('./coverage-plan.cjs');
-const {validPartShape, validateSourceSuffixes} = require('./coverage-util.cjs');
-const {scopeFor} = require('./coverage-scope.cjs');
+const gate = require('../../src/coverage-gate.cjs');
+const {coverageParts} = require('../../src/coverage-plan.cjs');
+const {validPartShape, validateSourceSuffixes} = require('../../src/coverage-util.cjs');
+const {scopeFor} = require('../../src/coverage-scope.cjs');
 
 const sh = (cwd, ...argv) => cp.execFileSync(argv[0], argv.slice(1), {cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']});
 

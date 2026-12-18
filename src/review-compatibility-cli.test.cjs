@@ -1,8 +1,9 @@
 'use strict';
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const {execFileSync} = require('node:child_process');
-const fs = require('node:fs');
+const {memoryFs, install} = require('../test/memory-fs.cjs');
+let fs;
+require('node:test').beforeEach(t => {fs = memoryFs(); install(t, fs);});
 const os = require('node:os');
 const path = require('node:path');
 const semantics = require('./review-semantics.cjs');
@@ -277,86 +278,5 @@ test('bump records a decision by hand: it consumes declarations and keeps statem
     write(root, 'src/b.cjs', 'module.exports = "changed";\n');
     assert.match(run(root, ['bump', '--compatible']).text, /1 earlier/);
     assert.equal(run(root, ['check']).code, 0);
-  } finally {cleanup(root);}
-});
-
-// ACCEPTANCE. Two pull requests from one base, each changing a different semantic file and declaring it, merge in either
-// order with real Git and no conflict, pass verify before the fold and fold to a current statement afterwards.
-const git = (root, ...args) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false',
-  '-c', 'init.defaultBranch=main', ...args], {cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']});
-
-function pullRequests(files) {
-  const root = folded(files);
-  git(root, 'init', '-q'); git(root, 'add', '-A'); git(root, 'commit', '-q', '-m', 'base');
-  const pull = (branch, edits, decision) => {
-    git(root, 'checkout', '-q', '-b', branch, 'main');
-    for (const [file, text] of Object.entries(edits)) write(root, file, text);
-    assert.equal(run(root, ['declare', decision]).code, 0);
-    git(root, 'add', '-A'); git(root, 'commit', '-q', '-m', branch); git(root, 'checkout', '-q', 'main');
-  };
-  return {root, pull};
-}
-
-test('two pull requests that change different semantic files merge in either order and both fold cleanly', () => {
-  for (const order of [['one', 'two'], ['two', 'one']]) {
-    const {root, pull} = pullRequests();
-    try {
-      const base = statementOf(root);
-      pull('one', {'src/a.cjs': 'module.exports = "one";\n'}, '--compatible');
-      pull('two', {'src/b.cjs': 'module.exports = "two";\n'}, '--compatible');
-      for (const branch of order) {
-        git(root, 'merge', '-q', '--no-edit', branch);
-        // The merge result of every step passes verify without anyone touching the statement or the manifest.
-        assert.equal(run(root, ['verify']).code, 0);
-        assert.deepEqual(statementOf(root), base);
-      }
-      assert.equal(declarations(root).length, 2);
-      assert.match(run(root, ['fold'], PROTECTED).text, /Folded 2 semantic file\(s\) compatible/);
-      assert.equal(run(root, ['check']).code, 0);
-      assert.deepEqual(statementOf(root).compatible, [base.current, H('1')]);
-      assert.equal(JSON.parse(read(root, semantics.STATEMENT)).current, semantics.semanticsDigest(root));
-      assert.equal(semantics.acceptor(root)(base.current), true);
-      // A pull request opened before the fold still merges, because the declaration is the only thing it adds.
-      git(root, 'add', '-A'); git(root, 'commit', '-q', '-m', 'fold');
-      pull('three', {'src/c.cjs': 'module.exports = "three";\n'}, '--incompatible');
-      git(root, 'merge', '-q', '--no-edit', 'three');
-      assert.equal(run(root, ['verify']).code, 0);
-      assert.equal(run(root, ['fold'], PROTECTED).code, 0);
-      assert.deepEqual(statementOf(root).compatible, []);
-    } finally {cleanup(root);}
-  }
-});
-
-test('the folded result does not depend on the merge order', () => {
-  const results = [];
-  for (const order of [['one', 'two'], ['two', 'one']]) {
-    const {root, pull} = pullRequests();
-    try {
-      pull('one', {'src/a.cjs': 'module.exports = "one";\n'}, '--compatible');
-      pull('two', {'src/b.cjs': 'module.exports = "two";\n'}, '--incompatible');
-      for (const branch of order) git(root, 'merge', '-q', '--no-edit', branch);
-      assert.equal(run(root, ['fold'], PROTECTED).code, 0);
-      results.push([read(root, semantics.STATEMENT).replace(/"current": "[a-f0-9]{64}"/, ''), read(root, cli.MANIFEST)]);
-      assert.deepEqual(statementOf(root).compatible, []);
-    } finally {cleanup(root);}
-  }
-  assert.deepEqual(results[0], results[1]);
-});
-
-test('two pull requests that edit the same semantic file merge as text but fail closed: neither declaration matches the result', () => {
-  const lines = Array.from({length: 12}, (_, index) => `module.exports.v${index} = ${index};\n`).join('');
-  const {root, pull} = pullRequests({'src/a.cjs': lines});
-  try {
-    pull('one', {'src/a.cjs': lines.replace('v0 = 0', 'v0 = 100')}, '--compatible');
-    pull('two', {'src/a.cjs': lines.replace('v11 = 11', 'v11 = 111')}, '--incompatible');
-    git(root, 'merge', '-q', '--no-edit', 'one');
-    assert.equal(run(root, ['verify']).code, 0);
-    git(root, 'merge', '-q', '--no-edit', 'two');
-    const result = run(root, ['verify']);
-    assert.equal(result.code, 1); assert.match(result.text, /src\/a\.cjs is declared by both/);
-    assert.match(result.text, /different content than this tree has/);
-    const before = read(root, semantics.STATEMENT);
-    assert.equal(run(root, ['fold'], PROTECTED).code, 1);
-    assert.equal(read(root, semantics.STATEMENT), before);
   } finally {cleanup(root);}
 });

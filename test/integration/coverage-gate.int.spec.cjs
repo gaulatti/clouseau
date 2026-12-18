@@ -4,13 +4,13 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const gate = require('./coverage-gate.cjs');
-const {loadReport, realPath, isInside} = require('./coverage-util.cjs');
-const {inventory} = require('./coverage-coveragepy.cjs');
+const gate = require('../../src/coverage-gate.cjs');
+const {loadReport, realPath, isInside} = require('../../src/coverage-util.cjs');
+const {inventory} = require('../../src/coverage-coveragepy.cjs');
 
 // The coverage.py reports are real coverage.py 7.13.0 `coverage json` output for the
 // small Python trees below, so these tests qualify the native format without Python.
-const FIXTURES = path.join(__dirname, '..', 'test', 'fixtures', 'coveragepy');
+const FIXTURES = path.join(__dirname, '..', 'fixtures', 'coveragepy');
 const native = name => JSON.parse(fs.readFileSync(path.join(FIXTURES, `${name}.json`), 'utf8'));
 const SOURCE = 'def choose(ok):\n    if ok:\n        return 1\n    return 0\n';
 const LOOP = 'def walk(items):\n    for item in items:\n        if item:\n            return item\n';
@@ -613,7 +613,7 @@ test('the command line checks reports and plans and exits nonzero with a reason 
 
 // The profiles are real `go test -coverpkg=./... -coverprofile` output (Go 1.27.3) for the tree
 // in test/fixtures/go/app. They keep Go's repeated per-package-binary rows.
-const GO_FIXTURES = path.join(__dirname, '..', 'test', 'fixtures', 'go');
+const GO_FIXTURES = path.join(__dirname, '..', 'fixtures', 'go');
 const goProfile = name => fs.readFileSync(path.join(GO_FIXTURES, `${name}.out`), 'utf8');
 const withGoTree = run => temp(directory => {
   fs.cpSync(path.join(GO_FIXTURES, 'app'), directory, {recursive: true});

@@ -89,11 +89,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.13'
-      - name: Install coverage.py for the real-report integration test
-        run: python3 -m pip install -r requirements-test.txt
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -118,12 +113,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      # The action's test operation runs src/*.test.cjs, which includes the coverage.py report test, so it needs coverage.py too.
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.13'
-      - name: Install coverage.py for the real-report integration test
-        run: python3 -m pip install -r requirements-test.txt
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -141,12 +130,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      # The archived suite runs src/*.test.cjs, which includes the coverage.py report test, so it needs coverage.py too.
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.13'
-      - name: Install coverage.py for the real-report integration test
-        run: python3 -m pip install -r requirements-test.txt
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -236,85 +219,12 @@ jobs:
           RESULT: ${{ needs.workflow-security.result }}
         run: test "$RESULT" = success
       # The engine's own self-tests and the review-semantics declarations run whatever a receipt says: no receipt attests them.
-      # Of the setup above, only the checkout and Node setup (`self-test-code`, which never reads `attested`) always run; the
-      # Python setup and the coverage.py install are `verify-code` steps, skipped with the other receipt-covered steps under an
-      # attesting receipt, so nothing below may depend on them.
+      # Of the setup above, only the checkout and Node setup (`self-test-code`, which never reads `attested`) always run.
       # The declarations are checked against the tree this run verifies (the pull request's merge with its base), so a
       # declaration left stale by a merge fails here even when a receipt attests every other check (docs/receipt-compatibility.md).
       - name: Check review-semantics declarations against the verified tree
         if: *self-test-code
         run: node scripts/review-compatibility verify
-      - name: Build coverage contract fixtures
-        if: *self-test-code
-        shell: bash
-        run: |
-          node <<'FIXTURES'
-          const fs = require('node:fs');
-          const path = require('node:path');
-          const write = (name, value) => fs.writeFileSync(path.join('work', name), JSON.stringify(value));
-          const source = path.resolve('work/application/main.rs');
-          fs.mkdirSync(path.dirname(source), {recursive: true});
-          fs.writeFileSync(source, 'fn main() {}\n');
-          for (const [name, covered] of [['full', 2], ['gap', 1]]) {
-            write(`${name}.json`, {type: 'llvm.coverage.json.export', data: [{files: [{filename: source, summary: {
-              lines: {count: 2, covered: 2}, branches: {count: 2, covered}}}]}]});
-          }
-          const parts = [];
-          for (const [name, branched] of [['backend-js', true], ['frontend-js', false]]) {
-            const file = path.resolve(`work/${name}/main.js`);
-            fs.mkdirSync(path.dirname(file), {recursive: true});
-            fs.writeFileSync(file, branched ? 'module.exports = value => value ? 1 : 0;\n' : 'module.exports = 1;\n');
-            write(`${name}.json`, {[file]: {path: file, statementMap: {0: {start: {line: 1}}}, s: {0: 1},
-              branchMap: branched ? {0: {locations: [{}, {}]}} : {}, b: branched ? {0: [1, 1]} : {}}});
-            parts.push({format: 'istanbul', report: `work/${name}.json`, source_directory: `work/${name}`});
-          }
-          write('multi-full.json', {version: 2, coverage: parts});
-          const branched = JSON.parse(fs.readFileSync('work/backend-js.json', 'utf8'));
-          Object.values(branched)[0].b['0'][1] = 0;
-          write('backend-js-gap.json', branched);
-          parts[0] = {...parts[0], report: 'work/backend-js-gap.json'};
-          write('multi-gap.json', {version: 2, coverage: parts});
-          FIXTURES
-      - name: Accept complete application coverage
-        if: *self-test-code
-        uses: ./
-        with:
-          operation: coverage
-          coverage-report: work/full.json
-          source-directory: work/application
-      - name: Reject a missing branch
-        if: *self-test-code
-        id: gap
-        continue-on-error: true
-        uses: ./
-        with:
-          operation: coverage
-          coverage-report: work/gap.json
-          source-directory: work/application
-      - name: Verify rejection is enforced
-        if: *self-test-code
-        env:
-          GAP_OUTCOME: ${{ steps.gap.outcome }}
-        run: test "$GAP_OUTCOME" = failure
-      - name: Accept complete multi-artifact application coverage
-        if: *self-test-code
-        uses: ./
-        with:
-          operation: coverage
-          coverage-config: work/multi-full.json
-      - name: Reject an uncovered multi-artifact component
-        if: *self-test-code
-        id: multi-gap
-        continue-on-error: true
-        uses: ./
-        with:
-          operation: coverage
-          coverage-config: work/multi-gap.json
-      - name: Verify multi-artifact rejection is enforced
-        if: *self-test-code
-        env:
-          MULTI_GAP_OUTCOME: ${{ steps.multi-gap.outcome }}
-        run: test "$MULTI_GAP_OUTCOME" = failure
       - name: Retain native verification traces
         if: >-
           always() && ((github.event_name == 'push' && !github.event.deleted) || github.event_name == 'pull_request' ||

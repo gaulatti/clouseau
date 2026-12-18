@@ -2,12 +2,14 @@
 
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
+const {memoryFs, install} = require('../test/memory-fs.cjs');
+let fs;
+require('node:test').beforeEach(t => {fs = memoryFs(); install(t, fs);});
 const path = require('node:path');
 const {SCHEME, DEFAULTS, PartitionRefusal, atomKey, pairName, pairKeys, parameters, cost, threshold, inflate, checkOwnership, partition, render, main} = require('./review-partition.cjs');
 
 const file = (name, size = 1000, extra = {}) => ({path: name, base_size: 0, head_size: size, patch_chars: 0, ...extra});
-const table = JSON.parse(fs.readFileSync(path.join(__dirname, '../test/fixtures/alcantara-02618a9.json'), 'utf8'));
+const table = require('../test/fixtures/alcantara-02618a9.json');
 const refusal = (code, run) => assert.throws(run, error => error instanceof PartitionRefusal && error.code === code && error.message.startsWith(`${code}: `));
 
 // Small seeded generator so the property tests are reproducible.
@@ -278,7 +280,8 @@ test('the dry run prints the plan, the refusal, and rejects bad arguments', () =
   assert.throws(() => run(['table.json', '--ceiling', '0'], []), /invalid partition parameter/);
 });
 
-test('the dry run reads the table from disk and writes to stdout by default', () => {
+test('the dry run reads the mocked table and writes to stdout by default', () => {
+  fs.writeFileSync(path.join(__dirname, '../test/fixtures/alcantara-02618a9.json'), JSON.stringify(table));
   const written = [];
   const original = process.stdout.write;
   process.stdout.write = chunk => { written.push(String(chunk)); return true; };
@@ -317,4 +320,8 @@ test('a test in a separate tests tree stays with the source it names, only when 
   assert.deepEqual(partition(files).units.map(unit => unit.owned), [['a/fill.py'], ['svc/store.py', 'tests/test_store.py']]);
   const segmented = [file('svc/big.py', 800000, {segments: [400000, 400000]}), file('tests/test_big.py', 1000)];
   assert.equal(checkOwnership(partition(segmented), segmented.map(entry => entry.path)), true);
+});
+
+test('unknown partition schemes fail before planning', () => {
+  assert.throws(() => partition([], {}, {scheme: 'unknown'}), /unknown partition scheme/);
 });

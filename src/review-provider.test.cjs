@@ -5,10 +5,10 @@ const assert = require('node:assert/strict');
 const {decodeJSON, requestJSON, requestJev, JEV_MODEL} = require('./review-provider.cjs');
 
 function keys(run) {
-  return async () => {
+  return async t => {
     const previous = [process.env.DEEPSEEK_API_KEY, process.env.TYPESAFE_API_KEY];
     process.env.DEEPSEEK_API_KEY = 'fictional-deepseek'; process.env.TYPESAFE_API_KEY = 'fictional-typesafe';
-    try {await run();} finally {
+    try {await run(t);} finally {
       for (const [i, name] of ['DEEPSEEK_API_KEY', 'TYPESAFE_API_KEY'].entries()) {
         if (previous[i] === undefined) delete process.env[name]; else process.env[name] = previous[i];
       }
@@ -134,7 +134,7 @@ test('Jev uses only atomic typed questions at the official endpoint and records 
     {yes: 0.98, no: 0.01}, 'rounding is retained as evidence rather than inflated into a normalized confidence');
 }));
 
-test('Jev overloads back off but complete classifications and malformed answers are not resampled', keys(async () => {
+test('Jev overloads back off but complete classifications and malformed answers are not resampled', keys(async t => {
   const delays = [], reports = [];
   let calls = 0;
   const result = await requestJev({state: '', questions: question, wait: async ms => delays.push(ms), report: line => reports.push(line), fetchImpl: async () => {
@@ -144,8 +144,13 @@ test('Jev overloads back off but complete classifications and malformed answers 
   assert.equal(result.usage[0].tokens, null); assert.equal(reports.length, 3);
   await assert.rejects(requestJev({state: '', questions: question, wait: async () => {}, fetchImpl: async () => ({status: 429, ok: false})}), /HTTP 429/);
   let defaultClockCalls = 0;
+  const timer = t.mock.method(globalThis, 'setTimeout', (resolve, ms) => {
+    assert.equal(ms, 1000, 'the default wait requests the expected retry delay');
+    resolve();
+  });
   await requestJev({state: '', questions: question, fetchImpl: async () => ++defaultClockCalls === 1 ? {status: 529, ok: false} : reply(jev())});
-  assert.equal(defaultClockCalls, 2, 'the default backoff clock also completes before retry');
+  assert.equal(timer.mock.callCount(), 1, 'the default backoff uses the mocked timer exactly once');
+  assert.equal(defaultClockCalls, 2, 'the mocked default backoff completes before retry');
 }));
 
 // gaulatti/ariston#217: what a provider adds that Clouseau did not ask for is ignored, never a failure.

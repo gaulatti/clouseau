@@ -1,47 +1,64 @@
 'use strict';
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const cp = require('node:child_process');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
-const {githubReader, RECEIPT_RESPONSE_LIMIT} = require('./receipt-standing.cjs');
-const {MAX_RECEIPT_BYTES} = require('./local-receipt.cjs');
+const local = require('./local-receipt.cjs');
+const git = require('./local-git.cjs');
+const configModule = require('./config.cjs');
 
-// A `gh` on PATH that prints a git blob response whose base64 content has `size` bytes, wrapped every 60 characters as GitHub does.
-function fakeGh(t, size) {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'clouseau-fake-gh-'));
-  t.after(() => fs.rmSync(directory, {recursive: true, force: true}));
-  const content = Buffer.alloc(size, 7).toString('base64').replace(/(.{60})/g, '$1\n');
-  fs.writeFileSync(path.join(directory, 'blob.json'), JSON.stringify({sha: 'b'.repeat(40), size, encoding: 'base64', content}));
-  fs.writeFileSync(path.join(directory, 'gh'), `#!/bin/sh\nexec cat "${directory}/blob.json"\n`, {mode: 0o755});
-  const previous = process.env.PATH;
-  process.env.PATH = `${directory}${path.delimiter}${previous}`;
-  t.after(() => {process.env.PATH = previous;});
-}
-
-const blob = reader => reader.rest.git.getBlob({owner: 'o', repo: 'r', file_sha: 'b'.repeat(40)});
-
-test('the read limit covers the largest receipt blob GitHub can return, base64 and line wrapping included', () => {
-  const wrapped = Math.ceil(MAX_RECEIPT_BYTES / 3) * 4 + Math.ceil(Math.ceil(MAX_RECEIPT_BYTES / 3) * 4 / 60) * 2;
-  assert.ok(RECEIPT_RESPONSE_LIMIT > wrapped && RECEIPT_RESPONSE_LIMIT > 1024 * 1024);
+test('receipt API reads use the bounded mocked executor and preserve failures', async () => {
+  const {githubReader, RECEIPT_RESPONSE_LIMIT} = require('./receipt-standing.cjs');
+  const calls = [];
+  const reader = githubReader((command, args, options) => {
+    calls.push(args[1]);
+    assert.equal(command, 'gh');
+    assert.deepEqual(options, {encoding: 'utf8', maxBuffer: RECEIPT_RESPONSE_LIMIT});
+    return '{"value":1}';
+  });
+  assert.deepEqual(await reader.rest.repos.getContent({owner: 'o', repo: 'r', ref: 'sha', path: 'receipt.json'}), {data: {value: 1}});
+  assert.deepEqual(await reader.rest.git.getBlob({owner: 'o', repo: 'r', file_sha: 'blob'}), {data: {value: 1}});
+  assert.deepEqual(calls, ['repos/o/r/contents/receipt.json?ref=sha', 'repos/o/r/git/blobs/blob']);
+  for (const failure of [Object.assign(new Error('buffer'), {code: 'ENOBUFS'}), Object.assign(new Error('missing'), {stderr: 'HTTP 404'}), new Error('offline')]) {
+    const broken = githubReader(() => {throw failure;});
+    await assert.rejects(broken.rest.git.getBlob({owner: 'o', repo: 'r', file_sha: 'blob'}), error => {
+      if (failure.code === 'ENOBUFS') return error.message.includes(`${RECEIPT_RESPONSE_LIMIT}-byte`) && error.status === undefined;
+      assert.equal(error, failure);
+      assert.equal(error.status, failure.stderr ? 404 : undefined);
+      return true;
+    });
+  }
 });
 
-test('a receipt blob larger than the default 1 MiB gh output buffer is read through the real gh process', async t => {
-  fakeGh(t, 1200000);
-  const {data} = await blob(githubReader(cp.execFileSync));
-  assert.equal(Buffer.from(data.content, 'base64').length, 1200000);
-});
-
-test('a receipt blob at the receipt size cap is read in full', async t => {
-  fakeGh(t, MAX_RECEIPT_BYTES);
-  const {data} = await blob(githubReader(cp.execFileSync));
-  assert.equal(Buffer.from(data.content, 'base64').length, MAX_RECEIPT_BYTES);
-});
-
-test('a response over the limit fails naming the limit, without a fallback or a status', async t => {
-  fakeGh(t, MAX_RECEIPT_BYTES + 200000);
-  await assert.rejects(blob(githubReader(cp.execFileSync)), error => error.status === undefined &&
-    error.message.includes(`${RECEIPT_RESPONSE_LIMIT}-byte`) && error.message.includes(`${MAX_RECEIPT_BYTES}-byte receipt size cap`) &&
-    !/spawnSync gh ENOBUFS/.test(error.message));
+test('receipt standing screens protected configuration and diff pages through mocked dependencies', async t => {
+  let exists = true, config = {}, screened = {}, rejected = null;
+  const calls = [], pages = [];
+  t.mock.method(git, 'git', (_directory, args) => args[0] === 'ls-tree' ? (exists ? 'config' : '') : '{}');
+  t.mock.method(configModule, 'validateConfig', () => config);
+  t.mock.method(local, 'screenReceipt', async args => {calls.push(args); return screened;});
+  t.mock.method(local, 'screenSources', async args => {pages.push(args.files); args.note('src/a.cjs'); return rejected;});
+  delete require.cache[require.resolve('./receipt-standing.cjs')];
+  const {receiptStanding} = require('./receipt-standing.cjs');
+  t.mock.method(process.getBuiltinModule('fs'), 'readFileSync', () => 'mock policy');
+  const options = {directory: '/mock/repo', base: 'base', repo: {owner: 'o', repo: 'r'},
+    pull: {number: 12, author: 'owner', body: 'marker', head: 'head', base_sha: 'base', changed_files: 101},
+    installed: () => ({sha: 'engine', digest: 'digest'}),
+    execute: (_command, args) => JSON.stringify(args[1].endsWith('page=1') ? Array(100).fill({filename: 'a'}) : [{filename: 'b'}])};
+  exists = false; assert.deepEqual(await receiptStanding(options), {applicable: false});
+  exists = true; assert.deepEqual(await receiptStanding(options), {applicable: false});
+  config = {local_review: {}};
+  assert.equal((await receiptStanding(options)).cause, 'receipt_absent');
+  screened = {rejected: 'expired', detail: {expires: '2026-01-01T00:00:00Z'}};
+  assert.match((await receiptStanding(options)).sentence, /2026-01-01/);
+  screened = {ref: 'ref', verified: {record: {snapshot: {}}, human_review: false}, bundle: {payload: {reviewer_sha: 'reviewer'}}};
+  assert.deepEqual(await receiptStanding(options), {applicable: true, usable: true});
+  config.local_review.human_review = 'signed'; screened.verified.human_review = true;
+  assert.equal((await receiptStanding(options)).human_review, true);
+  assert.equal(calls.at(-1).humanReview, true);
+  config.local_review.binding = 'diff';
+  assert.deepEqual(await receiptStanding(options), {applicable: true, usable: true, binding: 'diff', human_review: true});
+  assert.equal(pages.at(-1).length, 101);
+  rejected = 'source';
+  const result = await receiptStanding(options);
+  assert.equal(result.usable, false); assert.equal(result.cause, 'receipt_source'); assert.match(result.sentence, /src\/a.cjs/);
+  screened.verified.human_review = false; rejected = null;
+  assert.deepEqual(await receiptStanding(options), {applicable: true, usable: true, binding: 'diff'});
 });

@@ -1,8 +1,8 @@
 'use strict';
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const {validateConfig, loadConfig} = require('./config.cjs');
-const valid = require('../examples/colombo.json');
+const {validateConfig, loadConfig} = require('../../src/config.cjs');
+const valid = require('../../examples/colombo.json');
 
 test('configuration is explicit and cannot omit technical or owner requirements', () => {
   assert.deepEqual(validateConfig(valid), valid);
@@ -58,7 +58,7 @@ test('version two explicitly selects bounded qualified model roles and cannot al
 });
 
 test('receipt trust cannot be silently attached to the legacy reviewer', async () => {
-  const fixture = await require('../test/local-review-fixture.cjs').fixture();
+  const fixture = await require('../local-review-fixture.cjs').fixture();
   assert.throws(() => validateConfig({...valid, version: 1, local_review: fixture.trust}), /protocol version two/);
 });
 
@@ -71,7 +71,7 @@ test('manual merge policy must be explicitly selected in accepted protocol-two c
 });
 
 test('coverage is the repository rule: no coverage step is required, and a promotion stage may be declared', () => {
-  const {prMode, requirement} = require('./coverage-changed.cjs');
+  const {prMode, requirement} = require('../../src/coverage-changed.cjs');
   const quick = structuredClone(valid);
   quick.verification.steps = quick.verification.steps.filter(step => step !== 'Enforce 100% line and branch coverage');
   assert.deepEqual(validateConfig(quick), quick);

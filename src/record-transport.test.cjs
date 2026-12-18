@@ -2,7 +2,9 @@
 
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
+const {memoryFs, install} = require('../test/memory-fs.cjs');
+let fs;
+require('node:test').beforeEach(t => {fs = memoryFs(); install(t, fs);});
 const os = require('node:os');
 const path = require('node:path');
 const {randomBytes, createHash} = require('node:crypto');
@@ -218,19 +220,21 @@ test('bounded diagnostic logs reconstruct the exact original bytes and hash with
   assert.throws(() => transport.preserveDiagnostic({mode: 'job-output', core, recordPath}), /EISDIR/);
 }));
 
-test('oversized diagnostics remain exact and private on the worker, with an explicit non-artifact failure', () => directory(dir => {
+test('oversized diagnostics remain exact and private on the worker, with an explicit non-artifact failure', t => directory(dir => {
+  let mockTmpdir = '/mock/tmp';
+  t.mock.method(os, 'tmpdir', () => mockTmpdir);
   for (const bytes of [Buffer.alloc(transport.MAX_EXPANDED_BYTES + 1, 65), randomBytes(310000)]) {
     const recordPath = path.join(dir, 'record.json'); const lines = [];
     fs.writeFileSync(`${recordPath}.diagnostic.json`, bytes);
     const options = {...fixture(), mode: 'job-output', core: {info: line => lines.push(line)}, recordPath};
     assert.throws(() => transport.preserveDiagnostic({...options, runAttempt: 'invalid'}), /diagnostic run identity/);
-    const previousTmpdir = process.env.TMPDIR;
+    const previousTmpdir = mockTmpdir;
     try {
-      process.env.TMPDIR = process.cwd();
+      mockTmpdir = process.cwd();
       assert.throws(() => transport.preserveDiagnostic(options), /outside checkout/);
     } finally {
-      if (previousTmpdir === undefined) delete process.env.TMPDIR;
-      else process.env.TMPDIR = previousTmpdir;
+      if (previousTmpdir === undefined) mockTmpdir = '/mock/tmp';
+      else mockTmpdir = previousTmpdir;
     }
     assert.throws(() => transport.preserveDiagnostic(options), /Worker-local private evidence; not a GitHub artifact/);
     const retained = lines[0].match(/at (.*?) sha256=/)[1];

@@ -125,7 +125,7 @@ test('verification attestation binds the accepted recipe by digest only: a recip
 
 test('the review_history key is read by exactly one engine module besides the configuration readers', () => {
   const root = path.join(__dirname, '..');
-  const mentions = fs.readdirSync(path.join(root, 'src')).filter(name => name.endsWith('.cjs') && !name.endsWith('.test.cjs'))
+  const mentions = fs.readdirSync(path.join(root, 'src')).filter(name => name.endsWith('.cjs') && ! /\.(test|spec)\.cjs$/.test(name))
     .filter(name => fs.readFileSync(path.join(root, 'src', name), 'utf8').includes('review_history'));
   // incomplete.cjs only names the key in the receipt_history_changed notice; review-history.cjs only in its messages.
   assert.deepEqual(mentions.sort(), ['coverage-plan.cjs', 'incomplete.cjs', 'local-cli.cjs', 'local-git.cjs', 'review-history.cjs']);

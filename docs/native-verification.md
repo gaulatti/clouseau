@@ -54,9 +54,10 @@ The archive command creates its trace destination in the original checkout
 before entering the temporary Git-free archive. Traces therefore survive both
 successful and failed archive teardown. The temporary archive is still removed.
 
-Coverage keeps its original test selection, source scope, exact 100% line and
-branch requirement and `.clouseau-work/node.lcov` destination. Workflow test
-selection, local recipe, CI permissions/gates and providers are unchanged.
+Coverage runs the `src/*.test.cjs` unit-test selection, source scope, exact
+100% line and branch requirement and `.clouseau-work/node.lcov` destination.
+Filesystem and report integration fixtures live under `test/integration/` and in `*.int.spec.*` files and
+are not selected by CI. Workflow permissions/gates and providers are unchanged.
 The test run uses only the native spec reporter. Each test process writes its raw
 V8 coverage report to `.clouseau-work/v8-coverage` (`NODE_V8_COVERAGE`), and
 `scripts/v8-coverage-gate.cjs` merges those reports with `src/v8-coverage.cjs`
@@ -99,3 +100,32 @@ ends. When the step exits nonzero, the last line is `clouseau: failed:` followed
 by the failing command and its status, the coverage condition, or the signal that
 interrupted the run. These lines are not part of the evidence and change nothing
 about what passes.
+
+CI selects only `*.test.cjs` and `*.test.mjs` unit entry points.
+`node scripts/check-unit-boundary.cjs` rejects filesystem, subprocess and network
+imports in these entry points and their test helpers before coverage and workflow
+unit tests run. This structural check supplements dependency mocks; it does not
+prove every production call is mocked. Filesystem and process fixtures retain
+their assertions and relative imports in colocated `*.int.spec.*` files; no
+workflow invokes them, including the compatibility fold workflow.
+
+The coverage regression from separating real fixtures is covered by mocked units
+for record transport, review compatibility commands, partition planning, stored
+review requirements, review reuse, review semantics, stale assessments, temporary directories,
+transient retries, V8 report merging, verification attestation/logging and wiki
+Git operations. Their filesystem fixtures use an in-memory double; Git/API calls,
+process hooks and clocks are mocked where exercised. The real filesystem,
+subprocess and report specs remain as integration tests. These units preserve
+the existing 100% line and branch requirement without running those specs in CI.
+The record transport units also mock working-directory changes and the system
+temporary directory; compatibility units keep real Git merge scenarios in the
+integration spec. In-memory temporary names are unique across tests so the
+production acceptor cache cannot reuse another fixture's identity.
+
+Receipt unit coverage also retains the pure multipart splitting/joining, patch
+comparison and declaration cases from the mixed fixture specs. Receipt standing
+mocks Git, policy reads, configuration validation, receipt screening and the
+GitHub command executor, including pagination and read-limit failures. Receipt
+rejection units check validated details and classes that prohibit reissuing.
+The original real-process and repository-backed receipt specs remain outside
+CI's unit selection, following Leonardo's document `leonardo:docs/ci-cd-standard.md`.

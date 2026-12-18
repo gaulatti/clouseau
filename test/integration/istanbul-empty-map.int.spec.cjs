@@ -4,10 +4,10 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const gate = require('./coverage-gate.cjs');
+const gate = require('../../src/coverage-gate.cjs');
 
-const FIXTURE = require('../test/fixtures/istanbul-statement-free.json');
-const ERASURE = require('../test/fixtures/istanbul-erased-typescript.json');
+const FIXTURE = require('../fixtures/istanbul-statement-free.json');
+const ERASURE = require('../fixtures/istanbul-erased-typescript.json');
 
 function withRoot(run) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'istanbul-empty-'));
@@ -100,7 +100,7 @@ test('a statement-free file must still be present in the report and unparseable 
 }));
 
 test('an empty map for a decorated TypeScript source is a missing measurement (#261, active)', () => withRoot((root, base) => {
-  const item = require('../test/fixtures/istanbul-decorated-typescript.json').cases[0];
+  const item = require('../fixtures/istanbul-decorated-typescript.json').cases[0];
   const file = path.join(root, item.filename);
   fs.writeFileSync(file, item.source);
   const report = {...FIXTURE.active_report, [file]: {path: file, statementMap: {}, s: {}, branchMap: {}, b: {}}};

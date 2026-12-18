@@ -1,15 +1,15 @@
 'use strict';
-const {everyOptional} = require('../test/local-optional-keys.cjs');
+const {everyOptional} = require('../local-optional-keys.cjs');
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const cp = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const gate = require('./coverage-gate.cjs');
-const changed = require('./coverage-changed.cjs');
-const {validateConfig} = require('./config.cjs');
-const valid = require('../examples/colombo.json');
+const gate = require('../../src/coverage-gate.cjs');
+const changed = require('../../src/coverage-changed.cjs');
+const {validateConfig} = require('../../src/config.cjs');
+const valid = require('../../examples/colombo.json');
 
 const sh = (cwd, ...argv) => cp.execFileSync(argv[0], argv.slice(1), {cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']});
 
@@ -192,7 +192,7 @@ test('coverage.py changed-line gating uses executed and missing lines and decisi
     sh(directory, 'git', 'branch', 'base', 'HEAD~1');
     const baselineFile = path.join(directory, 'base.json');
     fs.writeFileSync(baselineFile, JSON.stringify({lines: [4, 4], branches: [2, 2]}));
-    const FIXTURES = path.join(__dirname, '..', 'test', 'fixtures', 'coveragepy');
+    const FIXTURES = path.join(__dirname, '..', 'fixtures', 'coveragepy');
     const load = name => JSON.parse(fs.readFileSync(path.join(FIXTURES, `${name}.json`), 'utf8'));
     const full = gate.changedCheck(load('full'), path.join(directory, 'src'), 'coveragepy', directory, 'base', baselineFile);
     assert.deepEqual(full, {lines: [1, 1], branches: [0, 0]});

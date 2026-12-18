@@ -6,6 +6,7 @@
 
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
+require('node:test').beforeEach(t => t.mock.method(Date, 'now', () => 1700000000000));
 const {createPolicy} = require('./policy.cjs');
 const {pendingBody, postPending, resolvePending, PENDING} = require('./incomplete.cjs');
 

@@ -388,9 +388,11 @@ To run the same gate locally with Node 22:
 ./scripts/verify-coverage
 ```
 
-Clouseau needs only Node. One integration test runs a fixture Python application
-under real coverage.py to prove the `coveragepy` adapter against live output, so
-install `requirements-test.txt` (coverage.py 7.13.0) to run the whole suite. The
+Clouseau's CI unit gates need only Node. Filesystem and real-report integration
+fixtures remain available locally under `test/integration/` and in `*.int.spec.*` files and are not invoked
+by CI. Run them with Node's test runner when needed; the committed coverage.py
+reports were emitted by coverage.py 7.13.0, and
+`requirements-test.txt` pins that tool for report regeneration. The
 coverage gate itself is `bin/coverage-gate.cjs`
 (`check REPORT SOURCE_DIRECTORY [llvm|istanbul|coveragepy|go]` or
 `plan ACCEPTED_CONFIG [DIRECTORY]`), so reviewing a Python application requires

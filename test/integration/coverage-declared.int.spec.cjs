@@ -5,10 +5,10 @@ const cp = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const gate = require('./coverage-gate.cjs');
-const declared = require('./coverage-declared.cjs');
-const {validateConfig} = require('./config.cjs');
-const valid = require('../examples/colombo.json');
+const gate = require('../../src/coverage-gate.cjs');
+const declared = require('../../src/coverage-declared.cjs');
+const {validateConfig} = require('../../src/config.cjs');
+const valid = require('../../examples/colombo.json');
 
 const pkg = value => JSON.stringify(value);
 const cause = (text, name, fragment) => {
@@ -319,7 +319,7 @@ test('a changed declaration is held at the protected-control boundary, only in d
 });
 
 test('the policy treats a held declaration as a protected control and leaves other package.json edits alone', async () => {
-  const {createPolicy} = require('./policy.cjs');
+  const {createPolicy} = require('../../src/policy.cjs');
   const config = {...require('../test/fixtures/config.json'), coverage: {mode: 'declared'}};
   const policy = createPolicy(config);
   const file = {filename: 'package.json', status: 'modified', patch: '@@', sha: 'f'.repeat(40), changes: 1};
@@ -337,7 +337,7 @@ test('the policy treats a held declaration as a protected control and leaves oth
 });
 
 test('the configuration accepts declared and rejects anything else, and the wording names the requirement', () => {
-  const changed = require('./coverage-changed.cjs');
+  const changed = require('../../src/coverage-changed.cjs');
   assert.deepEqual(validateConfig({...valid, coverage: {mode: 'declared'}}).coverage, {mode: 'declared'});
   assert.throws(() => validateConfig({...valid, coverage: {mode: 'Declared'}}), /"exact", "changed_lines" or "declared"/);
   assert.equal(changed.modeOf({coverage: {mode: 'declared'}}), 'declared');
@@ -350,8 +350,8 @@ test('the configuration accepts declared and rejects anything else, and the word
 
 // ---- monorepo: each part is held to the package.json of its own directory ----
 
-const util = require('./coverage-util.cjs');
-const {coverageParts} = require('./coverage-plan.cjs');
+const util = require('../../src/coverage-util.cjs');
+const {coverageParts} = require('../../src/coverage-plan.cjs');
 const C8 = (lines, extra = {}) => pkg({name: 'p', c8: {'check-coverage': true, lines, branches: lines, ...extra}});
 const MONO = {'backend/src/a.ts': SOURCE, 'frontend/src/b.ts': SOURCE, 'package.json': C8(1), 'backend/package.json': C8(100), 'frontend/package.json': pkg({jest: {coverageThreshold: {global: {lines: 50, branches: 50}}}})};
 const BACKEND = 'coverage part 1 (istanbul, source backend/src, declaration backend/package.json)';

@@ -1,0 +1,72 @@
+# Retained coverage contract integration steps; not invoked by CI.
+      - name: Build coverage contract fixtures
+        if: *self-test-code
+        shell: bash
+        run: |
+          node <<'FIXTURES'
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const write = (name, value) => fs.writeFileSync(path.join('work', name), JSON.stringify(value));
+          const source = path.resolve('work/application/main.rs');
+          fs.mkdirSync(path.dirname(source), {recursive: true});
+          fs.writeFileSync(source, 'fn main() {}\n');
+          for (const [name, covered] of [['full', 2], ['gap', 1]]) {
+            write(`${name}.json`, {type: 'llvm.coverage.json.export', data: [{files: [{filename: source, summary: {
+              lines: {count: 2, covered: 2}, branches: {count: 2, covered}}}]}]});
+          }
+          const parts = [];
+          for (const [name, branched] of [['backend-js', true], ['frontend-js', false]]) {
+            const file = path.resolve(`work/${name}/main.js`);
+            fs.mkdirSync(path.dirname(file), {recursive: true});
+            fs.writeFileSync(file, branched ? 'module.exports = value => value ? 1 : 0;\n' : 'module.exports = 1;\n');
+            write(`${name}.json`, {[file]: {path: file, statementMap: {0: {start: {line: 1}}}, s: {0: 1},
+              branchMap: branched ? {0: {locations: [{}, {}]}} : {}, b: branched ? {0: [1, 1]} : {}}});
+            parts.push({format: 'istanbul', report: `work/${name}.json`, source_directory: `work/${name}`});
+          }
+          write('multi-full.json', {version: 2, coverage: parts});
+          const branched = JSON.parse(fs.readFileSync('work/backend-js.json', 'utf8'));
+          Object.values(branched)[0].b['0'][1] = 0;
+          write('backend-js-gap.json', branched);
+          parts[0] = {...parts[0], report: 'work/backend-js-gap.json'};
+          write('multi-gap.json', {version: 2, coverage: parts});
+          FIXTURES
+      - name: Accept complete application coverage
+        if: *self-test-code
+        uses: ./
+        with:
+          operation: coverage
+          coverage-report: work/full.json
+          source-directory: work/application
+      - name: Reject a missing branch
+        if: *self-test-code
+        id: gap
+        continue-on-error: true
+        uses: ./
+        with:
+          operation: coverage
+          coverage-report: work/gap.json
+          source-directory: work/application
+      - name: Verify rejection is enforced
+        if: *self-test-code
+        env:
+          GAP_OUTCOME: ${{ steps.gap.outcome }}
+        run: test "$GAP_OUTCOME" = failure
+      - name: Accept complete multi-artifact application coverage
+        if: *self-test-code
+        uses: ./
+        with:
+          operation: coverage
+          coverage-config: work/multi-full.json
+      - name: Reject an uncovered multi-artifact component
+        if: *self-test-code
+        id: multi-gap
+        continue-on-error: true
+        uses: ./
+        with:
+          operation: coverage
+          coverage-config: work/multi-gap.json
+      - name: Verify multi-artifact rejection is enforced
+        if: *self-test-code
+        env:
+          MULTI_GAP_OUTCOME: ${{ steps.multi-gap.outcome }}
+        run: test "$MULTI_GAP_OUTCOME" = failure
