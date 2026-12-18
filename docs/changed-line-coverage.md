@@ -131,10 +131,10 @@ mode a plan whose parts all lack branches still fails (`No branches measured`); 
 
 ## Regression rule
 
-For lines and for branches, `covered/total` of the pull request must be at least
-`covered/total` of the baseline, compared exactly with integer arithmetic. A
-failure prints both fractions, for example `(base 5/10, now 4/10)`. A
-baseline total of zero is accepted for a metric the repository does not have.
+For lines and for branches, the pull request must not increase the number of
+uncovered items (`total - covered`) compared with the baseline. A failure prints
+both fractions, for example `(base 5/10, now 4/10)`. A baseline total of zero
+means the baseline has zero uncovered items for that metric.
 
 ## Limits
 

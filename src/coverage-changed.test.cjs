@@ -108,7 +108,12 @@ test('every changed line and branch must be covered and totals must not regress'
   assert.throws(() => enforce({detail: detail(lines, [{from: 3, to: 5, covered: false}])}), /branches: 1 changed uncovered; uncovered: a\.js:3 branch$/);
   assert.throws(() => enforce({detail: detail(lines), totals: {lines: [10, 4], branches: [4, 2]}}), /lines: repository-wide coverage fell below the base revision \(base 5\/10, now 4\/10\)/);
   assert.throws(() => enforce({detail: detail(lines), totals: {lines: [10, 5], branches: [8, 3]}}), /branches: repository-wide coverage fell below the base revision \(base 2\/4, now 3\/8\)/);
-  assert.deepEqual(enforce({detail: detail(lines), totals: {lines: [20, 11], branches: [4, 3]}}), {lines: [2, 2], branches: [0, 0]});
+  assert.throws(() => enforce({detail: detail(lines), totals: {lines: [20, 11], branches: [4, 3]}}), /lines: repository-wide/);
+  const base = {lines: [100, 92], branches: [100, 84]};
+  const candidate = {lines: [50, 42], branches: [50, 34]};
+  assert.deepEqual(enforce({detail: detail(lines), baseline: base, totals: candidate}), {lines: [2, 2], branches: [0, 0]});
+  assert.throws(() => enforce({detail: detail(lines), baseline: base, totals: {...candidate, lines: [50, 41]}}), /lines: repository-wide/);
+  assert.throws(() => enforce({detail: detail(lines), baseline: base, totals: {...candidate, branches: [50, 33]}}), /branches: repository-wide/);
   const many = Array.from({length: 25}, (_, index) => [index + 1, false]);
   assert.throws(() => enforce({detail: detail(many), changed: new Map([['/w/a.js', new Set(many.map(([line]) => line))]])}), /a\.js:20 line, \.\.\.$/);
 });

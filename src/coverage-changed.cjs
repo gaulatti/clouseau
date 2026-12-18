@@ -93,8 +93,8 @@ function readBaseline(filename) {
   return value;
 }
 
-// Whether `a/b` is below `c/d`, compared exactly without floating point.
-const below = ([total, covered], [baseTotal, baseCovered]) => BigInt(covered) * BigInt(baseTotal) < BigInt(baseCovered) * BigInt(total);
+// A regression increases the number of uncovered items.
+const below = ([total, covered], [baseTotal, baseCovered]) => total - covered > baseTotal - baseCovered;
 
 // Compare the measured detail with the changed lines and the base totals; throws on any violation.
 function enforceChanged({detail, changed, totals, baseline, directory}) {
