@@ -377,6 +377,10 @@ bake windows, and ticket closure remain separate delivery work.
 node --test src/*.test.cjs
 ```
 
+This unit-test command intentionally excludes the Go toolchain integration test.
+Run that test explicitly with `node --test src/coverage-gate.int.spec.cjs` when
+validating generated Go coverage profiles.
+
 Clouseau's own CI also requires exactly 100% line and branch coverage across
 all production JavaScript modules. New source files are included
 even when no test imports them. Test code is outside the production scope;
