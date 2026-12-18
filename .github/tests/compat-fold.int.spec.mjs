@@ -34,9 +34,10 @@ test('the only permission is contents: write on the one job, and no secret other
 });
 
 test('the fold and its checks run without the token, and the push is a plain push to main', () => {
-  for (const command of ['scripts/review-compatibility fold', 'scripts/review-compatibility check', '--test src/review-semantics.test.cjs']) {
+  for (const command of ['scripts/review-compatibility fold', 'scripts/review-compatibility check']) {
     assert.match(script, new RegExp(`env -u GH_TOKEN node [^\\n]*${command.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`), command);
   }
+  assert.doesNotMatch(script, /node --test/);
   const pushes = script.match(/git [^\n]*\bpush\b[^\n]*/g);
   assert.equal(pushes.length, 1);
   assert.match(pushes[0], /push --quiet origin HEAD:refs\/heads\/main/);

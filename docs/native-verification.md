@@ -54,9 +54,14 @@ The archive command creates its trace destination in the original checkout
 before entering the temporary Git-free archive. Traces therefore survive both
 successful and failed archive teardown. The temporary archive is still removed.
 
-Coverage keeps its original test selection, source scope, exact 100% line and
-branch requirement and `.clouseau-work/node.lcov` destination. Workflow test
-selection, local recipe, CI permissions/gates and providers are unchanged.
+Coverage and the archive verifier select mocked unit tests matching
+`src/*.test.cjs`; the workflow test package selects mocked unit tests matching
+`.github/tests/*.test.mjs`. Filesystem integration specs use `*.int.spec.*` and
+stay outside those CI unit-test commands. Their repository code remains
+available for explicit local integration testing. The coverage source scope,
+exact 100% line and branch requirement and `.clouseau-work/node.lcov`
+destination are unchanged. Workflow gates, local recipe, CI permissions and
+providers are unchanged.
 The test run uses only the native spec reporter. Each test process writes its raw
 V8 coverage report to `.clouseau-work/v8-coverage` (`NODE_V8_COVERAGE`), and
 `scripts/v8-coverage-gate.cjs` merges those reports with `src/v8-coverage.cjs`
