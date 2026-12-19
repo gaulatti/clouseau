@@ -1,4 +1,5 @@
 'use strict';
+require('../test/helpers/mock-local-review.cjs');
 // The optional signed review reuse claim (local-receipt.cjs): present only when a review ran under outcome keying.
 const {test} = require('node:test');
 const assert = require('node:assert/strict');

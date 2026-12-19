@@ -1,11 +1,33 @@
 'use strict';
-const {test} = require('node:test');
+const {test, mock} = require('node:test');
 const assert = require('node:assert/strict');
+const path = require('node:path');
+const {memoryFs, loadWithFs} = require('../test/helpers/memory-fs.cjs');
+const fs = memoryFs();
+const policy = path.join(__dirname, '../policy/change-acceptance.md');
+fs.mkdirSync(path.dirname(policy), {recursive: true});
+fs.writeFileSync(policy, '# Mock review policy\nAssess the supplied evidence against the accepted requirement.\n');
+loadWithFs(require.resolve('./local-review.cjs'), fs);
+// Mock both indirect fixture dependencies before acceptance-cases captures them.
+// The original runtime/filesystem cases remain in local-review.int.spec.cjs.
+mock.method(require('../test/run-acceptance-fixture.cjs'), 'runFixture', () => ({
+  runtime: 'mock', exit_code: 0, exact_coverage: true,
+  lines: {count: 1, covered: 1}, branches: {count: 1, covered: 1},
+}));
+const engine = mock.method(require('./local-version.cjs'), 'engineDigest', () => 'e'.repeat(64));
 const {fixture} = require('../test/local-review-fixture.cjs');
 const {localReview, localEvidence, localDrafts, investigate} = require('./local-review.cjs');
 const {refresh, readSource} = require('./acceptance-sources.cjs');
 const {FACTORS} = require('./acceptance.cjs');
 const {materialize} = require('./acceptance-review.cjs');
+
+test('local review fixture uses mocked runtime evidence and engine identity', async () => {
+  const calls = engine.mock.callCount();
+  const f = await fixture();
+  assert.equal(engine.mock.callCount(), calls + 1);
+  assert.equal(f.trust.reviewer_digest, 'e'.repeat(64));
+  assert.equal(JSON.parse(f.snapshot.sources.verification.content).runtime.runtime, 'mock');
+});
 
 test('every independent local investigation and grade receives the pre-PR boundary outside contributor evidence', async () => {
   const f = await fixture();

@@ -2,12 +2,13 @@
 
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const os = require('node:os');
+const {memoryFs, loadWithFs} = require('../test/helpers/memory-fs.cjs');
+const fs = memoryFs();
+const os = {tmpdir: () => '/mock'};
 const path = require('node:path');
-const exact = require('./exact-revert.cjs');
-const {validateConfig} = require('./config.cjs');
-const {digest} = require('./acceptance.cjs');
+const exact = loadWithFs(require.resolve('./exact-revert.cjs'), fs);
+const {validateConfig} = loadWithFs(require.resolve('./config.cjs'), fs);
+const {digest} = loadWithFs(require.resolve('./acceptance.cjs'), fs);
 
 const id = (letter, length = 40) => letter.repeat(length);
 const BASE = id('b');

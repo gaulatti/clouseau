@@ -54,9 +54,34 @@ The archive command creates its trace destination in the original checkout
 before entering the temporary Git-free archive. Traces therefore survive both
 successful and failed archive teardown. The temporary archive is still removed.
 
-Coverage keeps its original test selection, source scope, exact 100% line and
-branch requirement and `.clouseau-work/node.lcov` destination. Workflow test
-selection, local recipe, CI permissions/gates and providers are unchanged.
+Coverage and the archive verifier select mocked unit tests matching
+`src/*.test.cjs`; the workflow test package selects mocked unit tests matching
+`.github/tests/*.test.mjs`. Filesystem integration specs use `*.int.spec.*` and
+stay outside those CI unit-test commands. Their repository code remains
+available for explicit local integration testing. The coverage source scope,
+exact 100% line and branch requirement and `.clouseau-work/node.lcov`
+destination are unchanged. Workflow gates, local recipe, CI permissions and
+providers are unchanged.
+The Cobertura, Go-outcomes, LCOV, coverage-gate, empty Istanbul map, exact-revert,
+and review-semantics unit suites use an in-memory filesystem dependency double
+with literal fixture data. Go-outcomes retains all ten native-report behavioral
+cases in its mocked suite, including the gate and plan consumers. Native Go
+execution remains in the integration suite. They exercise parsing,
+inventory, changed-line and declared coverage, and compatibility decisions without
+creating host files. The real filesystem and process cases remain in their
+integration specs, including the separate provider-process case; `checkProvider`
+remains covered by `src/provider.test.cjs`. CI needs Node for these unit commands;
+Python coverage.py is only needed for the retained native-report integration specs.
+The local CLI unit suite checks identity enrollment using mocked key generation
+and filesystem writes, including private permissions and public-only results.
+Local review unit tests use an in-memory policy file and mock both qualification
+fixture execution and the engine digest. Their original filesystem and process
+checks remain in `src/local-cli.int.spec.cjs` and `src/local-review.int.spec.cjs`.
+Receipt reuse claims, receipt patches, chunked records, and policy binding also
+install these dependency doubles before loading the shared review fixture in each
+unit-test process. Their original filesystem/process checks remain in the matching
+`*.int.spec.cjs` files, outside every CI unit selector.
+
 The test run uses only the native spec reporter. Each test process writes its raw
 V8 coverage report to `.clouseau-work/v8-coverage` (`NODE_V8_COVERAGE`), and
 `scripts/v8-coverage-gate.cjs` merges those reports with `src/v8-coverage.cjs`

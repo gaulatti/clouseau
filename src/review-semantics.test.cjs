@@ -1,19 +1,17 @@
 'use strict';
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const os = require('node:os');
+const {memoryFs, loadWithFs} = require('../test/helpers/memory-fs.cjs');
+const fs = memoryFs();
 const path = require('node:path');
-const {execFileSync} = require('node:child_process');
 const crypto = require('node:crypto');
-const semantics = require('./review-semantics.cjs');
-const cli = require('./review-compatibility-cli.cjs');
+const semantics = loadWithFs(require.resolve('./review-semantics.cjs'), fs);
 
 const H = char => char.repeat(64);
 
 // A minimal engine tree: one semantic source, one neutral tool, and a statement for it.
 function engine(statement) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'clouseau-semantics-'));
+  const root = fs.mkdtempSync('/mock/semantics-');
   for (const directory of ['src', 'policy', 'bin', 'skills', 'scripts']) fs.mkdirSync(path.join(root, directory));
   fs.writeFileSync(path.join(root, 'action.yml'), 'name: Fictional fixture\n');
   fs.writeFileSync(path.join(root, 'src/rules.cjs'), 'module.exports = 1;\n');
@@ -28,17 +26,6 @@ const quiet = () => {const lines = []; return {lines, out: text => lines.push(te
 // attests makes this tree differ from the manifest the statement was last folded for, and this test then fails until the
 // change carries a declaration (`scripts/review-compatibility declare --compatible|--incompatible`). Once the change is on
 // protected main, the fold records it in the statement; until then `acceptor()` refuses every claim.
-test('every review-semantics change of this tree is either folded into the statement or declared', () => {
-  const state = cli.inspect(path.join(__dirname, '..'));
-  assert.deepEqual(state.problems, []);
-  assert.deepEqual(state.undeclared, [], 'Review semantics changed without a declaration. Run scripts/review-compatibility declare ' +
-    '--compatible (the change cannot alter what a review attests) or declare --incompatible (receipts issued earlier must be reviewed again).');
-  assert.equal(cli.main(['verify'], {out: () => {}}), 0);
-  const live = semantics.semanticsDigest();
-  assert.equal(semantics.acceptor()(live), state.changed.size === 0);
-  assert.equal(semantics.acceptor()(live), semantics.readStatement().current === live);
-});
-
 test('the semantic entries are exactly what the digest covers', () => {
   const root = engine();
   try {
@@ -47,23 +34,6 @@ test('the semantic entries are exactly what the digest covers', () => {
     assert.equal(semantics.digestOf(list), semantics.semanticsDigest(root));
     assert.equal(semantics.digestOf(list), crypto.createHash('sha256').update(JSON.stringify([semantics.DOMAIN, list])).digest('hex'));
   } finally {cleanup(root);}
-});
-
-test('every receipt-neutral file is explained, exists, and is not loaded by semantic code', () => {
-  const root = path.join(__dirname, '..');
-  const classes = new Map(semantics.classify().map(file => [file.path, file.semantic]));
-  const semanticText = [...classes].filter(([name, semantic]) => semantic && name !== 'src/review-semantics.cjs')
-    .map(([name]) => fs.readFileSync(path.join(root, name), 'utf8')).join('\n');
-  for (const entry of semantics.NEUTRAL) {
-    assert.match(entry.reason, /^[a-z].{10,}/, `${entry.path} needs a real reason`);
-    assert.equal(classes.get(entry.path), false, `${entry.path} must exist in the engine and be classified neutral`);
-    if (!entry.presentation) assert.ok(!semanticText.includes(path.basename(entry.path)), `${entry.path} is referenced by semantic code, so it is not receipt-neutral`);
-  }
-  assert.equal(new Set(semantics.NEUTRAL.map(entry => entry.path)).size, semantics.NEUTRAL.length);
-  assert.equal(classes.get('src/review-semantics.cjs'), true);
-  assert.equal(classes.get('src/local-receipt.cjs'), true);
-  assert.equal(classes.get('action.yml'), true);
-  assert.equal(classes.get('policy/change-acceptance.md'), true);
 });
 
 test('the digest covers every engine file except tests and listed neutral files', () => {

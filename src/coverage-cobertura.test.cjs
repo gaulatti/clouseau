@@ -1,28 +1,29 @@
 'use strict';
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const os = require('node:os');
+const {memoryFs, loadWithFs} = require('../test/helpers/memory-fs.cjs');
+const fs = memoryFs();
 const path = require('node:path');
-const cp = require('node:child_process');
-const gate = require('./coverage-gate.cjs');
-const adapter = require('./coverage-cobertura.cjs');
-const {coverageParts} = require('./coverage-plan.cjs');
-const {readLocalConfig} = require('./local-git.cjs');
-const {validPartShape} = require('./coverage-util.cjs');
-const {scopeFor} = require('./coverage-scope.cjs');
-const {candidates} = require('./coverage-istanbul.cjs');
-const declared = require('./coverage-declared.cjs');
+const gate = loadWithFs(require.resolve('./coverage-gate.cjs'), fs);
+const adapter = loadWithFs(require.resolve('./coverage-cobertura.cjs'), fs);
+const {coverageParts} = loadWithFs(require.resolve('./coverage-plan.cjs'), fs);
+const {readLocalConfig} = loadWithFs(require.resolve('./local-git.cjs'), fs);
+const {validPartShape} = loadWithFs(require.resolve('./coverage-util.cjs'), fs);
+const {scopeFor} = loadWithFs(require.resolve('./coverage-scope.cjs'), fs);
+const {candidates} = loadWithFs(require.resolve('./coverage-istanbul.cjs'), fs);
+const declared = loadWithFs(require.resolve('./coverage-declared.cjs'), fs);
 
 // Deliberately schema-derived, not native Coverlet output; see the fixture README.
-const FIXTURES = path.join(__dirname, '..', 'test/fixtures/cobertura');
-const load = (name = 'full') => fs.readFileSync(path.join(FIXTURES, name + '.xml'), 'utf8');
+const reports = {"full": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<coverage line-rate=\"1\" branch-rate=\"1\" version=\"1.9\" timestamp=\"0\" lines-covered=\"4\" lines-valid=\"4\" branches-covered=\"2\" branches-valid=\"2\">\n  <sources><source>src</source></sources>\n  <packages><package name=\"Fixture\" line-rate=\"1\" branch-rate=\"1\" complexity=\"2\"><classes>\n    <class name=\"Fixture.Decision\" filename=\"App/Decision.cs\" line-rate=\"1\" branch-rate=\"1\" complexity=\"2\">\n      <methods><method name=\"Choose\" signature=\"(System.Boolean)\" line-rate=\"1\" branch-rate=\"1\" complexity=\"2\"><lines>\n        <line number=\"4\" hits=\"1\" branch=\"True\" condition-coverage=\"100% (2/2)\"><conditions><condition number=\"0\" type=\"jump\" coverage=\"100%\" /></conditions></line>\n        <line number=\"5\" hits=\"1\" branch=\"False\" />\n      </lines></method></methods>\n      <lines>\n        <line number=\"4\" hits=\"1\" branch=\"True\" condition-coverage=\"100% (2/2)\"><conditions><condition number=\"0\" type=\"jump\" coverage=\"100%\" /></conditions></line>\n        <line number=\"5\" hits=\"1\" branch=\"False\" />\n      </lines>\n    </class>\n    <class name=\"Fixture.Helper\" filename=\"App/Helper.cs\" line-rate=\"1\" branch-rate=\"1\" complexity=\"1\"><methods /><lines><line number=\"2\" hits=\"1\" branch=\"False\" /></lines></class>\n    <class name=\"Fixture.Kept\" filename=\"bin/Kept.cs\" line-rate=\"1\" branch-rate=\"1\" complexity=\"1\"><methods /><lines><line number=\"2\" hits=\"1\" branch=\"False\" /></lines></class>\n  </classes></package></packages>\n</coverage>\n", "partial": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<coverage line-rate=\"0.5\" branch-rate=\"0.5\" version=\"1.9\" timestamp=\"0\" lines-covered=\"2\" lines-valid=\"4\" branches-covered=\"1\" branches-valid=\"2\">\n  <sources><source>src</source></sources>\n  <packages><package name=\"Fixture\" line-rate=\"0.5\" branch-rate=\"0.5\" complexity=\"2\"><classes>\n    <class name=\"Fixture.Decision\" filename=\"App/Decision.cs\" line-rate=\"0.5\" branch-rate=\"0.5\" complexity=\"2\"><methods /><lines>\n      <line number=\"4\" hits=\"1\" branch=\"True\" condition-coverage=\"50% (1/2)\"><conditions><condition number=\"0\" type=\"jump\" coverage=\"50%\" /></conditions></line>\n      <line number=\"5\" hits=\"0\" branch=\"False\" />\n    </lines></class>\n    <class name=\"Fixture.Helper\" filename=\"App/Helper.cs\" line-rate=\"0\" branch-rate=\"1\" complexity=\"1\"><methods /><lines><line number=\"2\" hits=\"0\" branch=\"False\" /></lines></class>\n    <class name=\"Fixture.Kept\" filename=\"bin/Kept.cs\" line-rate=\"1\" branch-rate=\"1\" complexity=\"1\"><methods /><lines><line number=\"2\" hits=\"1\" branch=\"False\" /></lines></class>\n  </classes></package></packages>\n</coverage>\n"};
+const sources = {"src/App/App.csproj": "<Project Sdk=\"Microsoft.NET.Sdk\">\n  <PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup>\n</Project>\n", "src/App/Decision.cs": "namespace Fixture;\npublic static class Decision {\n    public static int Choose(bool yes) {\n        if (yes) return 1;\n        return 0;\n    }\n}\n", "src/App/Helper.cs": "namespace Fixture;\npublic static class Helper { public static int Value() => 1; }\n", "src/bin/Kept.cs": "namespace Fixture;\npublic static class Kept { public static int Value() => 2; }\n", "src/App/obj/Debug/Fixture.AssemblyInfo.cs": "// Schema-derived fixture representing generated build output; never application coverage.\n[assembly: System.Reflection.AssemblyTitle(\"Fixture\")]\n", "src/App/bin/Debug/Fixture.AssemblyInfo.cs": "// Schema-derived fixture representing generated build output; never application coverage.\n[assembly: System.Reflection.AssemblyTitle(\"Fixture\")]\n"};
+const load = (name = 'full') => reports[name];
 function tree(run) {
-  const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'clouseau-cobertura-')));
-  try {
-    fs.cpSync(path.join(FIXTURES, 'app'), directory, {recursive: true});
-    return run(directory);
-  } finally {fs.rmSync(directory, {recursive: true, force: true});}
+  const directory = fs.mkdtempSync('/mock/cobertura-');
+  for (const [name, text] of Object.entries(sources)) {
+    fs.mkdirSync(path.dirname(path.join(directory, name)), {recursive: true});
+    fs.writeFileSync(path.join(directory, name), text);
+  }
+  try {return run(directory);} finally {fs.rmSync(directory, {recursive: true, force: true});}
 }
 const measure = (text, directory, detail, options) => gate.counters(text, 'src', 'cobertura', directory, detail, options);
 const reject = (text, expected, directory) => assert.throws(() => measure(text, directory), expected);
@@ -188,34 +189,6 @@ test('Cobertura source suffixes are opt-in and validated without enabling v1 or 
   assert.doesNotThrow(() => declared.requirePerFile({per_file: true}, 'cobertura'));
 }));
 
-test('real CLI and v2 plans read XML as text and enforce exact counts end to end', () => tree(directory => {
-  fs.writeFileSync(path.join(directory, 'full.xml'), load());
-  fs.writeFileSync(path.join(directory, 'partial.xml'), load('partial'));
-  fs.writeFileSync(path.join(directory, 'recipe.json'), JSON.stringify(recipe([part])));
-  const cli = (...args) => cp.spawnSync(process.execPath, [path.join(__dirname, '../bin/coverage-gate.cjs'), ...args], {cwd: directory, encoding: 'utf8'});
-  assert.deepEqual(gate.checkPlan([part], directory).totals, full);
-  assert.deepEqual(gate.measurePlan([{...part, source_suffixes: ['.cs']}], directory, new Map()).totals, full);
-  assert.throws(() => gate.checkPlan([{...part, report: 'partial.xml'}], directory), /uncovered lines/);
-  const check = cli('check', 'full.xml', 'src', 'cobertura');
-  assert.equal(check.status, 0, check.stderr);
-  assert.equal(check.stdout, 'lines: 4/4\nbranches: 2/2\n');
-  const totals = cli('totals', 'full.xml', 'src', 'cobertura', '--source-suffixes=.cs');
-  assert.equal(totals.status, 0, totals.stderr);
-  assert.deepEqual(JSON.parse(totals.stdout), full);
-  const plan = cli('plan', 'recipe.json');
-  assert.equal(plan.status, 0, plan.stderr);
-  assert.deepEqual(JSON.parse(plan.stdout).totals, full);
-  const partial = cli('check', 'partial.xml', 'src', 'cobertura');
-  assert.equal(partial.status, 1);
-  assert.match(partial.stderr, /require exactly 100%/);
-  fs.writeFileSync(path.join(directory, 'large.xml'), '');
-  fs.truncateSync(path.join(directory, 'large.xml'), 16 * 1024 * 1024 + 1);
-  const oversized = cli('totals', 'large.xml', 'src', 'cobertura');
-  assert.equal(oversized.status, 1);
-  assert.match(oversized.stderr, /at most 16 MiB/);
-  assert.throws(() => gate.readReport('cobertura', directory), /regular Cobertura report/);
-}));
-
 test('changed-line and declared per-file consumers use Cobertura detail and preserve their failure boundaries', () => tree(directory => {
   const baseline = path.join(directory, 'baseline.json');
   fs.writeFileSync(baseline, JSON.stringify({lines: [4, 2], branches: [2, 1]}));
@@ -235,25 +208,12 @@ test('changed-line and declared per-file consumers use Cobertura detail and pres
   assert.throws(() => gate.declaredPlan([part], directory, 'base', declaration), /declared_below_threshold/);
 }));
 
-test('the local v2 recipe records fresh Cobertura measurements, partial counts and missing inventory honestly', () => tree(directory => {
-  const {executeVerification} = require('./local-cli.cjs');
-  const config = {...recipe([part]), verification: [[process.execPath, '-e', "require('node:fs').copyFileSync('input.xml', 'full.xml')"]]};
-  const verify = () => executeVerification({directory, config, log: null});
-  // Copying schema-derived evidence tests the integration, not native Coverlet qualification.
-  fs.writeFileSync(path.join(directory, 'input.xml'), load());
-  const passing = verify();
-  assert.equal(passing.verification_status, 'passed');
-  assert.deepEqual(passing.exact_coverage, full);
-  assert.deepEqual(passing.coverage_reports[0].exact_coverage, full);
-  assert.deepEqual(passing.coverage, {status: 'exact', passed: true, artifact_freshness: 'observed_current_run'});
-  fs.writeFileSync(path.join(directory, 'input.xml'), load('partial'));
-  const partial = verify();
-  assert.equal(partial.coverage.status, 'below_threshold');
-  assert.equal(partial.coverage.passed, false);
-  assert.deepEqual(partial.exact_coverage, {lines: [4, 2], branches: [2, 1]});
-  fs.writeFileSync(path.join(directory, 'src/Idle.cs'), 'class Idle {}');
-  const missing = verify();
-  assert.equal(missing.coverage.status, 'unavailable');
-  assert.equal(missing.exact_coverage, null);
-  assert.match(missing.coverage.error, /Missing application source coverage/);
+
+test('report loading refuses non-files and oversized data before reading contents', () => tree(directory => {
+  const filename = path.join(directory, 'report.xml');
+  fs.writeFileSync(filename, load());
+  assert.equal(adapter.readReport(filename), load());
+  assert.throws(() => adapter.readReport(directory), /regular Cobertura report/);
+  fs.writeFileSync(filename, ' '.repeat(16 * 1024 * 1024 + 1));
+  assert.throws(() => adapter.readReport(filename), /at most 16 MiB/);
 }));

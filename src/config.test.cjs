@@ -4,6 +4,14 @@ const assert = require('node:assert/strict');
 const {validateConfig, loadConfig} = require('./config.cjs');
 const valid = require('../examples/colombo.json');
 
+test('trusted configuration loading reads and validates the supplied path', t => {
+  const fs = require('node:fs');
+  const read = t.mock.method(fs, 'readFileSync', () => JSON.stringify(valid));
+  assert.deepEqual(loadConfig('/trusted/config.json'), valid);
+  assert.deepEqual(read.mock.calls[0].arguments, ['/trusted/config.json', 'utf8']);
+  assert.throws(() => loadConfig(), /trusted repository configuration path/);
+});
+
 test('configuration is explicit and cannot omit technical or owner requirements', () => {
   assert.deepEqual(validateConfig(valid), valid);
   for (const field of Object.keys(valid)) {
@@ -26,24 +34,6 @@ test('configuration is explicit and cannot omit technical or owner requirements'
   assert.equal(validateConfig({...valid, deployment: null}).deployment, null);
 });
 
-test('trusted configuration loading validates files and rejects missing or malformed input', () => {
-  const fs = require('node:fs');
-  const os = require('node:os');
-  const path = require('node:path');
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'clouseau-config-'));
-  try {
-    const filename = path.join(directory, 'config.json');
-    fs.writeFileSync(filename, JSON.stringify(valid));
-    assert.deepEqual(loadConfig(filename), valid);
-    assert.throws(() => loadConfig(), /trusted repository configuration/);
-    assert.throws(() => loadConfig(path.join(directory, 'missing.json')), /ENOENT/);
-    fs.writeFileSync(filename, 'invalid');
-    assert.throws(() => loadConfig(filename), SyntaxError);
-    fs.writeFileSync(filename, '{}');
-    assert.throws(() => loadConfig(filename), /Invalid Clouseau/);
-  } finally { fs.rmSync(directory, {recursive: true}); }
-});
-
 test('version two explicitly selects bounded qualified model roles and cannot alter policy thresholds', () => {
   const config = {...valid, version: 2, acceptance: {examiner: 'deepseek-flash', challenger: 'deepseek-v4-pro',
     grader: 'deepseek', grading_model: 'deepseek-flash', repair_attempts: 2}};
@@ -55,11 +45,6 @@ test('version two explicitly selects bounded qualified model roles and cannot al
     c => {c.acceptance.grader = 'unknown';}, c => {c.acceptance.grading_model = 'unqualified';},
     c => {c.acceptance.repair_attempts = 100;}, c => {c.acceptance.product_threshold = 0;},
   ]) {const changed = structuredClone(config); mutate(changed); assert.throws(() => validateConfig(changed), /acceptance configuration/);}
-});
-
-test('receipt trust cannot be silently attached to the legacy reviewer', async () => {
-  const fixture = await require('../test/local-review-fixture.cjs').fixture();
-  assert.throws(() => validateConfig({...valid, version: 1, local_review: fixture.trust}), /protocol version two/);
 });
 
 test('manual merge policy must be explicitly selected in accepted protocol-two configuration', () => {

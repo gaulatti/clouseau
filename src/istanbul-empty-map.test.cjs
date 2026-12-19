@@ -1,10 +1,11 @@
 'use strict';
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const os = require('node:os');
+const {memoryFs, loadWithFs} = require('../test/helpers/memory-fs.cjs');
+const fs = memoryFs();
+const os = {tmpdir: () => '/mock'};
 const path = require('node:path');
-const gate = require('./coverage-gate.cjs');
+const gate = loadWithFs(require.resolve('./coverage-gate.cjs'), fs);
 
 const FIXTURE = require('../test/fixtures/istanbul-statement-free.json');
 const ERASURE = require('../test/fixtures/istanbul-erased-typescript.json');

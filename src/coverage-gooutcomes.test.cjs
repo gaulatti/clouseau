@@ -1,22 +1,25 @@
 'use strict';
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const os = require('node:os');
+const {memoryFs, loadWithFs} = require('../test/helpers/memory-fs.cjs');
+const fs = memoryFs();
+const {reports, sources} = require('../test/helpers/go-outcomes-data.cjs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const gate = require('./coverage-gate.cjs');
-const plan = require('./coverage-plan.cjs');
-const declared = require('./coverage-declared.cjs');
+const gate = loadWithFs(require.resolve('./coverage-gate.cjs'), fs);
+const plan = loadWithFs(require.resolve('./coverage-plan.cjs'), fs);
+const declared = loadWithFs(require.resolve('./coverage-declared.cjs'), fs);
 
-// The reports are real tools/goinstr output (Go 1.27.3) for test/fixtures/go-outcomes/app: `full` is the whole
-// suite on the host and a windows build, `partial` runs three tests, `host-only` omits the windows build.
-const FIXTURES = path.join(__dirname, '..', 'test', 'fixtures', 'go-outcomes');
-const load = name => JSON.parse(fs.readFileSync(path.join(FIXTURES, `${name}.json`), 'utf8'));
+// Same native-report assertions as the retained integration suite, with mocked filesystem dependencies.
+const load = name => structuredClone(reports[name]);
 const withTree = run => {
-  const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'clouseau-gooutcomes-')));
+  const directory = fs.mkdtempSync('/mock/gooutcomes-');
   try {
-    fs.cpSync(path.join(FIXTURES, 'app'), directory, {recursive: true});
+    for (const [name, text] of Object.entries(sources)) {
+      const file = path.join(directory, name);
+      fs.mkdirSync(path.dirname(file), {recursive: true});
+      fs.writeFileSync(file, text);
+    }
     return run(directory);
   } finally {fs.rmSync(directory, {recursive: true, force: true});}
 };
@@ -62,7 +65,7 @@ test('missing, unknown, duplicate, stale and escaping files are rejected', () =>
   rejects(edit(report => {report.files.push(entry(report, 'decide.go'));}), /Duplicate Go outcome entry: decide\.go/, directory);
   rejects(edit(report => {entry(report, 'decide.go').sha256 = crypto.createHash('sha256').update('other').digest('hex');}), /stale or from another source: decide\.go/, directory);
   rejects(edit(report => {entry(report, 'decide.go').lines += 1;}), /stale or from another source/, directory);
-  fs.appendFileSync(path.join(directory, 'decide.go'), '// changed\n');
+  fs.writeFileSync(path.join(directory, 'decide.go'), fs.readFileSync(path.join(directory, 'decide.go'), 'utf8') + '// changed\n');
   rejects(load('full'), /stale or from another source/, directory);
 }));
 

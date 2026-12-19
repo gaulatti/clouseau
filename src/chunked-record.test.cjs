@@ -1,4 +1,5 @@
 'use strict';
+require('../test/helpers/mock-local-review.cjs');
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const {chunkedFixture, hooks, planOf, PARAMS} = require('../test/chunked-fixture.cjs');

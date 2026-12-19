@@ -48,8 +48,9 @@ Everything else answers no.
 A pull request never rewrites the statement. Two pull requests that each change semantic files therefore never touch the
 same line, and merge in either order without a manual re-bump.
 
-**In the pull request.** When semantic files change, `src/review-semantics.test.cjs` (in the required `verify` job) fails with
-"Undeclared review-semantics change" until the author records the decision, which adds one new file. A receipt that attests
+**In the pull request.** When semantic files change, `scripts/review-compatibility verify` in the required `verify` job fails with
+"Undeclared review-semantics change" until the author records the decision, which adds one new file. The filesystem-backed
+`src/review-semantics.int.spec.cjs` remains available for explicit local integration testing; no workflow invokes it. A receipt that attests
 the verification skips that suite, so Clouseau's CI also runs `scripts/review-compatibility verify` in `verify` under a
 condition no receipt changes, against the tree the run verifies:
 
@@ -177,6 +178,6 @@ Each pull request that changes semantic files declares the change (`declare`); n
 - The neutral table is conservative; moving more files into it (with a reason) reduces how often a declaration is needed.
 - The fold and the maintainer tool (`src/review-compatibility-cli.cjs`, `scripts/review-compatibility`) are receipt-neutral, as `bump`
   always was, so editing them does not change the digest. The rules they apply to declarations (`inspect`, `declare`) live in
-  `src/compat-declarations.cjs`, which is semantic, because `clouseau refresh` also applies them before an `updated` push; they are protected review controls and `src/review-compatibility-cli.test.cjs`
-  pins their behaviour. `.github/workflows/compat-fold.yml` is pinned by `.github/tests/compat-fold.test.mjs` (permissions, refs, no
+  `src/compat-declarations.cjs`, which is semantic, because `clouseau refresh` also applies them before an `updated` push; they are protected review controls and `src/review-compatibility-cli.int.spec.cjs`
+  pins their behaviour. `.github/workflows/compat-fold.yml` is pinned by `.github/tests/compat-fold.int.spec.mjs` (permissions, refs, no
   secret, plain push to main).

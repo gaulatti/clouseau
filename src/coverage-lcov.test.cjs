@@ -1,11 +1,12 @@
 'use strict';
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const os = require('node:os');
+const {memoryFs, loadWithFs} = require('../test/helpers/memory-fs.cjs');
+const fs = memoryFs();
+const os = {tmpdir: () => '/mock'};
 const path = require('node:path');
-const gate = require('./coverage-gate.cjs');
-const {evaluate, toLcov} = require('./v8-coverage.cjs');
+const gate = loadWithFs(require.resolve('./coverage-gate.cjs'), fs);
+const {evaluate, toLcov} = loadWithFs(require.resolve('./v8-coverage.cjs'), fs);
 
 function tree(run, files = {'a.cjs': 'module.exports = 1;\n', 'b.mjs': 'export default 2;\n'}) {
   const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'clouseau-lcov-')));

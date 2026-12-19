@@ -1,4 +1,5 @@
 'use strict';
+require('../test/helpers/mock-local-review.cjs');
 // Owner confirmation under the protected local_review.confirmation setting (with binding "diff"). Kept apart from policy.test.cjs so a change here does not resend that file as review evidence.
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
