@@ -1,4 +1,7 @@
 'use strict';
+// Integration spec: it runs the real reporter in child processes, runs real git and scripts/verify-archive, and
+// so is named by the integration convention; no CI workflow or script runs it. The CI unit counterpart, with
+// child_process and the filesystem mocked, is src/native-test-report-mocked.test.cjs.
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
