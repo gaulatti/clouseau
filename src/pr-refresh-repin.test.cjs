@@ -39,6 +39,8 @@ async function pullRepository(run, {engine = true, files = {}, feature = () => {
     git(work, ['remote', 'add', 'origin', GITHUB]);
     const ssh = path.join(root, 'ssh'); fs.writeFileSync(ssh, `#!/bin/sh\nfor last; do :; done\ncommand=$(printf '%s' "$last" | sed -e 's#^git-#git #' -e "s#example/local-fixture.git#${bare}#")\nexec sh -c "$command"\n`, {mode: 0o755});
     process.env.GIT_SSH_COMMAND = ssh;
+    // Only the fixture's configuration: a user's url.<base>.insteadOf would send the fake origin to the real GitHub.
+    process.env.GIT_CONFIG_GLOBAL = os.devNull; process.env.GIT_CONFIG_NOSYSTEM = '1';
     const write = (directory, name, text) => {fs.mkdirSync(path.dirname(path.join(directory, name)), {recursive: true}); fs.writeFileSync(path.join(directory, name), text);};
     write(work, 'README.md', 'Handle an accepted request and reject missing input.\n');
     write(work, 'AGENTS.md', 'Preserve purpose and meaningful tests.\n');
@@ -74,7 +76,7 @@ async function pullRepository(run, {engine = true, files = {}, feature = () => {
       return JSON.stringify({...f.pull, base_sha: git(bare, ['rev-parse', 'refs/heads/main']).trim(), changed_files: 1});
     };
     return await run(f);
-  } finally {delete process.env.GIT_SSH_COMMAND; fs.rmSync(root, {recursive: true, force: true});}
+  } finally {delete process.env.GIT_SSH_COMMAND; delete process.env.GIT_CONFIG_GLOBAL; delete process.env.GIT_CONFIG_NOSYSTEM; fs.rmSync(root, {recursive: true, force: true});}
 }
 
 // The receipt stands under the diff binding; a review or publication would mean the `updated` path was left.

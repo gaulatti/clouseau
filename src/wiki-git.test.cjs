@@ -66,7 +66,12 @@ test('source collection fails closed on absent, oversized, sensitive or binary i
     const files = Object.fromEntries(Array.from({length: 301}, (_, i) => [`many/${i}`, 'x']));
     f.options.revision = commit(f.sourceDirectory, files);
     assert.throws(() => snapshot({...f.options, config: {...config, source_paths: ['many/']}}), /snapshot size/);
-    assert.throws(() => snapshot({...f.options, wikiDirectory: f.temp}), /Git operation failed/);
+    // The ceiling keeps git from finding a repository that encloses the system temporary directory.
+    const ceiling = process.env.GIT_CEILING_DIRECTORIES;
+    try {
+      process.env.GIT_CEILING_DIRECTORIES = path.dirname(fs.realpathSync(f.temp));
+      assert.throws(() => snapshot({...f.options, wikiDirectory: f.temp}), /Git operation failed/);
+    } finally {if (ceiling === undefined) delete process.env.GIT_CEILING_DIRECTORIES; else process.env.GIT_CEILING_DIRECTORIES = ceiling;}
   } finally {f.close();}
 });
 

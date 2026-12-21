@@ -249,11 +249,17 @@ test('the git-backed client answers the GitHub shapes supplyTests reads: blob tr
     await assert.rejects(github.rest.repos.getContent({path: 'src/handler.js', ref: 'f'.repeat(40)}), error => error.status === 404, 'unknown ref');
     await assert.rejects(github.rest.git.getTree({tree_sha: 'f'.repeat(40), recursive: 'true'}), error => error.status === 404);
     // Any other git failure is not GitHub's 404: a directory that is no repository fails with git's own error.
+    // The ceiling keeps git from finding a repository that encloses the system temporary directory.
     const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'clouseau-not-a-repository-'));
+    const ceiling = process.env.GIT_CEILING_DIRECTORIES;
     try {
+      process.env.GIT_CEILING_DIRECTORIES = path.dirname(fs.realpathSync(outside));
       await assert.rejects(gitContents(outside).rest.git.getTree({tree_sha: 'HEAD', recursive: 'true'}),
         error => error.status !== 404 && /not a git repository/i.test(String(error.stderr)));
-    } finally {fs.rmSync(outside, {recursive: true, force: true});}
+    } finally {
+      if (ceiling === undefined) delete process.env.GIT_CEILING_DIRECTORIES; else process.env.GIT_CEILING_DIRECTORIES = ceiling;
+      fs.rmSync(outside, {recursive: true, force: true});
+    }
     assert.deepEqual((await github.rest.repos.getContent({path: 'src', ref: head})).data, [], 'a directory is a listing, as GitHub answers');
     // Above GitHub's 1 MB contents limit the API returns no content; the evidence reader then omits the file by its size.
     fs.writeFileSync(path.join(f.directory, 'large.txt'), 'x'.repeat(1024 * 1024 + 1));

@@ -50,6 +50,8 @@ async function pullRepository(run, {ciConfig = null, files = {}} = {}) {
     // The real transport, served from the bare repository: git runs this in place of ssh to github.com.
     const ssh = path.join(root, 'ssh'); fs.writeFileSync(ssh, `#!/bin/sh\nfor last; do :; done\ncommand=$(printf '%s' "$last" | sed -e 's#^git-#git #' -e "s#example/local-fixture.git#${bare}#")\nexec sh -c "$command"\n`, {mode: 0o755});
     process.env.GIT_SSH_COMMAND = ssh;
+    // Only the fixture's configuration: a user's url.<base>.insteadOf would send the fake origin to the real GitHub.
+    process.env.GIT_CONFIG_GLOBAL = os.devNull; process.env.GIT_CONFIG_NOSYSTEM = '1';
     fs.mkdirSync(path.join(work, 'src'));
     const write = (directory, name, text) => {fs.mkdirSync(path.dirname(path.join(directory, name)), {recursive: true}); fs.writeFileSync(path.join(directory, name), text);};
     write(work, 'README.md', 'Handle an accepted request and reject missing input.\n');
@@ -95,7 +97,7 @@ async function pullRepository(run, {ciConfig = null, files = {}} = {}) {
       return JSON.stringify({...pull, base_sha: git(bare, ['rev-parse', 'refs/heads/main']).trim()});
     };
     return await run({root, bare, work, other, advance, head, remoteHead, pull, events, execute, commit, write});
-  } finally {delete process.env.GIT_SSH_COMMAND; fs.rmSync(root, {recursive: true, force: true});}
+  } finally {delete process.env.GIT_SSH_COMMAND; delete process.env.GIT_CONFIG_GLOBAL; delete process.env.GIT_CONFIG_NOSYSTEM; fs.rmSync(root, {recursive: true, force: true});}
 }
 
 const request = (root, text = 'Reject missing input.') => {

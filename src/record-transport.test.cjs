@@ -224,16 +224,23 @@ test('oversized diagnostics remain exact and private on the worker, with an expl
     fs.writeFileSync(`${recordPath}.diagnostic.json`, bytes);
     const options = {...fixture(), mode: 'job-output', core: {info: line => lines.push(line)}, recordPath};
     assert.throws(() => transport.preserveDiagnostic({...options, runAttempt: 'invalid'}), /diagnostic run identity/);
-    const previousTmpdir = process.env.TMPDIR;
+    // A checkout and a temporary directory beside it, whatever the host's own temporary directory and working directory are.
+    const checkout = fs.mkdtempSync(path.join(dir, 'checkout-')), temporary = fs.mkdtempSync(path.join(dir, 'tmp-'));
+    const previousTmpdir = process.env.TMPDIR, cwd = process.cwd();
+    let retained;
     try {
-      process.env.TMPDIR = process.cwd();
+      process.chdir(checkout);
+      process.env.TMPDIR = checkout;
       assert.throws(() => transport.preserveDiagnostic(options), /outside checkout/);
+      process.env.TMPDIR = temporary;
+      assert.throws(() => transport.preserveDiagnostic(options), /Worker-local private evidence; not a GitHub artifact/);
+      retained = lines[0].match(/at (.*?) sha256=/)[1];
+      assert.equal(path.dirname(path.dirname(retained)), temporary);
     } finally {
+      process.chdir(cwd);
       if (previousTmpdir === undefined) delete process.env.TMPDIR;
       else process.env.TMPDIR = previousTmpdir;
     }
-    assert.throws(() => transport.preserveDiagnostic(options), /Worker-local private evidence; not a GitHub artifact/);
-    const retained = lines[0].match(/at (.*?) sha256=/)[1];
     try {
       assert.deepEqual(fs.readFileSync(retained), bytes);
       assert.deepEqual(fs.readFileSync(`${recordPath}.diagnostic.json`), bytes);
