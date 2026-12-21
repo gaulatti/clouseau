@@ -1,11 +1,12 @@
 'use strict';
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
+const cp = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
+
 const {coverageParts} = require('./coverage-plan.cjs');
-const {readLocalConfig, collectLocal, git} = require('./local-git.cjs');
-const {repository} = require('../test/local-git-fixture.cjs');
+const {readLocalConfig, collectLocal} = require('./local-git.cjs');
 
 const part = (root = 'src', report = 'coverage.json', format = 'istanbul') =>
   ({format, report, source_directory: root});
@@ -69,20 +70,6 @@ test('coverage configuration rejects unsafe paths, unknown policy fields and amb
   }
 });
 
-test('the complete v2 plan comes from accepted base rather than the proposed recipe', () => repository(f => {
-  const proposed = recipe([part('src', 'contributor.json')]);
-  fs.writeFileSync(path.join(f.directory, '.clouseau-local.json'), JSON.stringify(proposed));
-  git(f.directory, ['add', '.clouseau-local.json']);
-  git(f.directory, ['commit', '-qm', 'ci: propose a different recipe']);
-  const {localConfig, snapshot} = collectLocal({...f, request: 'Preserve verification policy.', technical: {exact: true}});
-  assert.equal(localConfig.version, 2);
-  assert.deepEqual(localConfig.coverage, [part('src', 'accepted.json')]);
-  assert.ok(snapshot.sources[`${f.base}:.clouseau-local.json`].content.includes('accepted.json'));
-}, directory => {
-  fs.writeFileSync(path.join(directory, '.clouseau-local.json'), JSON.stringify(recipe([part('src', 'accepted.json')])));
-}));
-
-
 test('local assessment retains a safe unsupported format as unavailable evidence while native CI configuration remains strict', () => {
   for (const format of ['gcov', 'llvm']) {
     const config = recipe([part('src', 'native.json', format)]);
@@ -90,4 +77,42 @@ test('local assessment retains a safe unsupported format as unavailable evidence
     assert.deepEqual(coverageParts(config, {allowUnsupported: true}), config.coverage);
     assert.throws(() => coverageParts(config), /Invalid local-only/);
   }
+});
+
+// Mocked twin of the real-git case in coverage-plan.int.spec.cjs: git answers from an in-memory two-commit checkout (the accepted base
+// and a head that proposes a different recipe), and the policy file is answered from memory. No git, filesystem or GitHub call happens.
+test('mocked: the complete v2 plan comes from accepted base rather than the proposed recipe', t => {
+  const DIR = '/virtual/coverage-plan', BASE = 'b'.repeat(40), HEAD = 'h'.repeat(40);
+  const POLICY = path.join(__dirname, '../policy/change-acceptance.md');
+  const base = {'README.md': 'Handle input.\n', 'AGENTS.md': 'Preserve purpose.\n', 'src/handler.js': 'module.exports = 1;\n',
+    '.clouseau-local.json': JSON.stringify(recipe([part('src', 'accepted.json')]))};
+  const trees = {[BASE]: base, [HEAD]: {...base, '.clouseau-local.json': JSON.stringify(recipe([part('src', 'contributor.json')]))}};
+  const fatal = message => Object.assign(new Error(message), {status: 128});
+  t.mock.method(cp, 'execFileSync', (file, args) => {
+    if (file !== 'git' || args[0] !== '-C' || args[1] !== DIR) throw new Error(`unexpected command: ${file} ${args.join(' ')}`);
+    const [command, ...params] = args.slice(2);
+    switch (command) {
+      case 'rev-parse': return `${params.at(-1) === 'HEAD' ? HEAD : BASE}\n`;
+      case 'remote': return 'https://github.com/example/coverage-plan.git\n';
+      case 'status': return '';
+      case 'log': return params.includes('-1') ? 'ci: propose a different recipe\n' : `${BASE} feat: accept input\n`;
+      case 'ls-tree': return params.at(-1) in trees[params[0]] ? `100644 blob ${'0'.repeat(40)}\t${params.at(-1)}\n` : '';
+      case 'show': {
+        const spec = params[0], revision = spec.slice(0, 40), name = spec.slice(41);
+        if (!(name in trees[revision])) throw fatal(`fatal: path '${name}' does not exist`);
+        return trees[revision][name];
+      }
+      case 'diff':
+        if (params.includes('--name-status')) return 'M\0.clouseau-local.json\0';
+        return '--- a/.clouseau-local.json\n+++ b/.clouseau-local.json\n@@ -1 +1 @@\n-accepted\n+proposed\n';
+      default: throw new Error(`unsupported git command: ${command}`);
+    }
+  });
+  const realRead = fs.readFileSync;
+  t.mock.method(fs, 'readFileSync', (file, ...rest) => (file === POLICY ? 'Policy: preserve verification.\n' : realRead(file, ...rest)));
+  const {localConfig, snapshot} = collectLocal({directory: DIR, base: BASE, request: 'Preserve verification policy.', technical: {exact: true}});
+  assert.equal(localConfig.version, 2);
+  assert.deepEqual(localConfig.coverage, [part('src', 'accepted.json')]);
+  assert.ok(snapshot.sources[`${BASE}:.clouseau-local.json`].content.includes('accepted.json'));
+  assert.equal(snapshot.head_sha, HEAD);
 });

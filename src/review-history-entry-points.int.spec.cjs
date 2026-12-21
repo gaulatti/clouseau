@@ -9,6 +9,9 @@ const os = require('node:os');
 const path = require('node:path');
 const gate = require('./coverage-gate.cjs');
 const {silentGh} = require('../test/gh-recorder.cjs');
+const {fixture} = require('../test/bootstrap-cli-fixture.cjs');
+const cli = require('./installation-cli.cjs');
+const bootstrap = require('./installation-bootstrap.cjs');
 
 const KEY = {review_history: 'pull_request'};
 const v1 = {version: 1, base_branch: 'main', readme: 'README.md', repository_policy: 'AGENTS.md', verification: [['npm', 'test']],
@@ -50,3 +53,40 @@ test('every coverage-gate subcommand that reads a recipe gives the same answer w
     assert.deepEqual(commands('keyed.json').map(run), plain);
   } finally {fs.rmSync(directory, {recursive: true, force: true});}
 }));
+
+test('the installation readers accept review_history and act exactly as without it: candidate configuration, review and check', async () => {
+  const outcomes = [];
+  for (const localExtra of [{}, KEY]) {
+    await silentGh(() => fixture(async f => {
+      assert.deepEqual(f.local.review_history, localExtra.review_history);
+      const candidate = bootstrap.candidateConfiguration(f.directory, f.head);
+      assert.deepEqual(candidate.local, f.local);
+      const reviewed = await cli.runReview(f.reviewArgs, f.reviewRuntime);
+      const remote = await f.remote();
+      const forbidden = () => {throw new Error('A read-only checker cannot execute contributor setup, AI or signing');};
+      const checked = await cli.main(['installation-check', '--repository', f.manifest.repository, '--pull-request', '7'],
+        {...remote.runtime, verify: forbidden, ask: forbidden, publish: forbidden, state: '/unavailable-private-identity-state'});
+      const shas = text => text.replaceAll(f.head, 'HEAD').replaceAll(f.base, 'BASE');
+      outcomes.push({review: reviewed.decision, verified: checked.installation_verified, owner: checked.manual_owner_acceptance_required,
+        merge: checked.auto_merge_authorized, provider: checked.provider_api_calls,
+        calls: remote.state.calls.map(call => `${call.method} ${shas(call.endpoint)}`)});
+    }, {localExtra}));
+  }
+  assert.equal(outcomes[0].review, 'auto_approve');
+  assert.equal(outcomes[0].verified, true);
+  assert.ok(outcomes[0].calls.every(call => !/pulls\?head=/.test(call)));
+  assert.deepEqual(outcomes[1], outcomes[0]);
+});
+
+test('the review_history key is read by exactly one engine module besides the configuration readers', () => {
+  const root = path.join(__dirname, '..');
+  const mentions = fs.readdirSync(path.join(root, 'src')).filter(name => name.endsWith('.cjs') && !name.endsWith('.test.cjs') && !name.endsWith('.int.spec.cjs'))
+    .filter(name => fs.readFileSync(path.join(root, 'src', name), 'utf8').includes('review_history'));
+  // incomplete.cjs only names the key in the receipt_history_changed notice; review-history.cjs only in its messages.
+  assert.deepEqual(mentions.sort(), ['coverage-plan.cjs', 'incomplete.cjs', 'local-cli.cjs', 'local-git.cjs', 'review-history.cjs']);
+  const readers = mentions.filter(name => /\.review_history\b|'review_history'/.test(fs.readFileSync(path.join(root, 'src', name), 'utf8')));
+  assert.deepEqual(readers.sort(), ['coverage-plan.cjs', 'local-cli.cjs', 'local-git.cjs']);
+  for (const name of [...fs.readdirSync(path.join(root, 'bin')).map(file => path.join('bin', file)), 'action.yml']) {
+    assert.ok(!fs.readFileSync(path.join(root, name), 'utf8').includes('review_history'), name);
+  }
+});

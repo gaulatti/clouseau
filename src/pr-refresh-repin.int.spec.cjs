@@ -25,9 +25,6 @@ const declarations = (directory, revision) => {
   return listed.trim().split('\n').filter(Boolean);
 };
 
-// A pull request fixture as in pr-refresh-binding.test.cjs (a bare "GitHub" origin, a working clone on the feature branch and
-// a second clone that moves main), shaped like Clouseau's own repository when `engine` is set: the semantic roots, a folded
-// statement and manifest, and no declarations on main. `feature` makes the pull request's commits in the working clone.
 async function pullRepository(run, {engine = true, files = {}, feature = () => {}} = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'clouseau-repin-'));
   try {
@@ -79,7 +76,6 @@ async function pullRepository(run, {engine = true, files = {}, feature = () => {
   } finally {delete process.env.GIT_SSH_COMMAND; delete process.env.GIT_CONFIG_GLOBAL; delete process.env.GIT_CONFIG_NOSYSTEM; fs.rmSync(root, {recursive: true, force: true});}
 }
 
-// The receipt stands under the diff binding; a review or publication would mean the `updated` path was left.
 function runtime(f) {
   const seen = [];
   const never = name => async () => {seen.push(name); throw new Error(`${name} must not run on the updated path`);};
@@ -91,7 +87,6 @@ const args = f => {
   return {pr: '7', directory: f.work, 'request-file': filename, harness: 'claude'};
 };
 
-// The pull request changes line 1 of src/long.js and declares it.
 const declaredLong = decision => f => {
   f.write(f.work, 'src/long.js', edit(1, 101)); declare(f.work, decision); f.commit(f.work, 'fix: change an early line');
 };
@@ -102,7 +97,6 @@ const earlierLong = (folded = true) => directory => {
   if (folded) fold(directory);
 };
 
-// A refusal pushes nothing and leaves the merge commit (the pull request head and the base) in the local branch.
 async function refused(f, pattern) {
   const before = f.head();
   const remote = f.remoteHead();
@@ -118,37 +112,6 @@ async function refused(f, pattern) {
   assert.deepEqual(git(f.work, ['rev-list', '--parents', '-n', '1', 'HEAD']).trim().split(' ').slice(1), [before, moved], 'the local merge is kept');
   assert.equal(git(f.work, ['status', '--porcelain']), '');
   assert.deepEqual(seen, []);
-}
-
-for (const decision of ['compatible', 'incompatible']) {
-  test(`a stale ${decision} declaration left by the merge is re-pinned with the same decision in the same push`, async () => {
-    await pullRepository(async f => {
-      const before = f.head();
-      const [stale] = declarations(f.work, 'HEAD');
-      const moved = f.advance(earlierLong());
-      const {seen, options} = runtime(f);
-      const result = await refreshPull(args(f), options);
-      assert.equal(result.status, 'updated', JSON.stringify(result));
-      assert.equal(result.declaration, 're-pinned');
-      assert.equal(result.pushed, true); assert.equal(result.previous_head_sha, before); assert.equal(result.base_sha, moved);
-      assert.deepEqual(seen, []);
-      assert.equal(f.remoteHead(), f.head()); assert.equal(result.head_sha, f.head());
-      assert.equal(git(f.work, ['log', '-1', '--format=%s']).trim(), 'chore(compat): re-pin the compatibility declaration after merging origin/main');
-      const [merge] = git(f.work, ['rev-list', '--parents', '-n', '1', 'HEAD~1']).trim().split(' ').slice(1, 2);
-      assert.equal(merge, before, 'the re-pin commit follows the merge commit');
-      // The pushed head: the stale declaration is gone, one new declaration keeps its decision over the same file, and the
-      // repository's own check passes on a fresh clone of it.
-      const pinned = declarations(f.bare, 'refs/heads/feature');
-      assert.equal(pinned.length, 1); assert.notEqual(pinned[0], stale);
-      assert.match(result.note, new RegExp(`the ${decision} compatibility declaration was re-pinned .*${stale} replaced by ${pinned[0]}`));
-      const pushed = path.join(f.root, 'pushed'); git(f.root, ['clone', '-q', '-b', 'feature', f.bare, pushed]);
-      const parsed = compat.parseDeclaration(pinned[0], fs.readFileSync(path.join(pushed, compat.DECLARATIONS, pinned[0]), 'utf8'));
-      assert.equal(parsed.decision, decision);
-      assert.deepEqual(parsed.changes.map(change => change.path), ['src/long.js']);
-      const state = compat.inspect(pushed);
-      assert.deepEqual([state.problems, state.undeclared], [[], []]);
-    }, {feature: declaredLong(decision)});
-  });
 }
 
 test('the base\'s change to a declared file that is not folded yet refuses: nothing is pushed', async () => {
@@ -217,7 +180,6 @@ test('a re-pin that still leaves the check failing pushes nothing and keeps both
   }, {feature: declaredLong('compatible')});
 });
 
-// Today's result for an `updated` push: the merge commit alone, and exactly these fields.
 function today(f, result, before, moved) {
   assert.deepEqual(result, {status: 'updated', pull_request: 7, previous_head_sha: before, head_sha: f.head(), base_sha: moved, pushed: true,
     note: 'Merged origin/main into pull request 7 and pushed it. Its local review receipt still covers the unchanged diff (protected binding: diff); nothing was reviewed or published'});
@@ -254,3 +216,36 @@ test('a merge that leaves every declaration verifying pushes as before, with no 
     }, {feature});
   }
 });
+
+for (const decision of ['compatible', 'incompatible']) {
+  test(`a stale ${decision} declaration left by the merge is re-pinned with the same decision in the same push`, async () => {
+    await pullRepository(async f => {
+      const before = f.head();
+      const [stale] = declarations(f.work, 'HEAD');
+      const moved = f.advance(earlierLong());
+      const {seen, options} = runtime(f);
+      const result = await refreshPull(args(f), options);
+      assert.equal(result.status, 'updated', JSON.stringify(result));
+      assert.equal(result.declaration, 're-pinned');
+      assert.equal(result.pushed, true); assert.equal(result.previous_head_sha, before); assert.equal(result.base_sha, moved);
+      assert.deepEqual(seen, []);
+      assert.equal(f.remoteHead(), f.head()); assert.equal(result.head_sha, f.head());
+      assert.equal(git(f.work, ['log', '-1', '--format=%s']).trim(), 'chore(compat): re-pin the compatibility declaration after merging origin/main');
+      const [merge] = git(f.work, ['rev-list', '--parents', '-n', '1', 'HEAD~1']).trim().split(' ').slice(1, 2);
+      assert.equal(merge, before, 'the re-pin commit follows the merge commit');
+      // The pushed head: the stale declaration is gone, one new declaration keeps its decision over the same file, and the
+      // repository's own check passes on a fresh clone of it.
+      const pinned = declarations(f.bare, 'refs/heads/feature');
+      assert.equal(pinned.length, 1); assert.notEqual(pinned[0], stale);
+      assert.match(result.note, new RegExp(`the ${decision} compatibility declaration was re-pinned .*${stale} replaced by ${pinned[0]}`));
+      const pushed = path.join(f.root, 'pushed'); git(f.root, ['clone', '-q', '-b', 'feature', f.bare, pushed]);
+      const parsed = compat.parseDeclaration(pinned[0], fs.readFileSync(path.join(pushed, compat.DECLARATIONS, pinned[0]), 'utf8'));
+      assert.equal(parsed.decision, decision);
+      assert.deepEqual(parsed.changes.map(change => change.path), ['src/long.js']);
+      const state = compat.inspect(pushed);
+      assert.deepEqual([state.problems, state.undeclared], [[], []]);
+    }, {feature: declaredLong(decision)});
+  });
+}
+
+// Today's result for an `updated` push: the merge commit alone, and exactly these fields.
