@@ -1,4 +1,6 @@
 'use strict';
+// Integration spec (bin-sweep.int.spec.cjs): it runs the entry point in a child process against a real temp directory,
+// so it is named by the integration convention and no CI workflow or script runs it.
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const cp = require('node:child_process');
