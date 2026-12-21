@@ -5,13 +5,10 @@
 // receipt whose accepted recipe carries the key are in acceptance-controller-ledger-matrix.test.cjs.
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const cp = require('node:child_process');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 const {readLocalConfig} = require('./local-git.cjs');
 const {coverageParts, OPTIONAL_LOCAL_KEYS} = require('./coverage-plan.cjs');
-const gate = require('./coverage-gate.cjs');
 const {digest} = require('./acceptance.cjs');
 const {silentGh} = require('../test/gh-recorder.cjs');
 const {fixture} = require('../test/bootstrap-cli-fixture.cjs');
@@ -39,42 +36,6 @@ test('readLocalConfig and the coverage plan accept review_history only as "pull_
   // A near-miss name stays an unknown version 2 field.
   assert.throws(() => readLocalConfig({...v2, reviewhistory: 'pull_request'}), /Invalid local-only Clouseau coverage configuration/);
 });
-
-const sh = (cwd, ...argv) => cp.execFileSync(argv[0], argv.slice(1), {cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']});
-const istanbul = (source, hits) => ({[source]: {path: source,
-  statementMap: {0: {start: {line: 1, column: 0}, end: {line: 1, column: 9}}, 1: {start: {line: 2, column: 0}, end: {line: 2, column: 9}}},
-  s: {0: 1, 1: hits}, branchMap: {0: {loc: {start: {line: 2}}, locations: [{start: {line: 2}}, {start: {line: 2}}]}}, b: {0: [1, hits]}}});
-
-test('every coverage-gate subcommand that reads a recipe gives the same answer with and without review_history, and runs no gh', () => silentGh(() => {
-  const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'clouseau-history-gate-')));
-  try {
-    sh(directory, 'git', 'init', '-q', '-b', 'main'); sh(directory, 'git', 'config', 'user.email', 'a@example.test'); sh(directory, 'git', 'config', 'user.name', 'A');
-    fs.mkdirSync(path.join(directory, 'src'));
-    fs.writeFileSync(path.join(directory, 'src/a.js'), 'const a = 1;\nconst b = a ? 1 : 2;\n');
-    fs.writeFileSync(path.join(directory, 'package.json'), '{}\n');
-    sh(directory, 'git', 'add', '-A'); sh(directory, 'git', 'commit', '-qm', 'base');
-    sh(directory, 'git', 'branch', 'base');
-    fs.writeFileSync(path.join(directory, 'src/a.js'), 'const a = 1;\nconst b = a ? 3 : 2;\n');
-    sh(directory, 'git', 'commit', '-qam', 'head');
-    const write = (name, value) => fs.writeFileSync(path.join(directory, name), JSON.stringify(value));
-    write('cov.json', istanbul(path.join(directory, 'src/a.js'), 1));
-    write('baseline.json', {lines: [2, 2], branches: [2, 2]});
-    write('clouseau.json', require('../examples/colombo.json'));
-    write('plain.json', v2); write('keyed.json', {...v2, ...KEY});
-    const run = argv => {
-      let out = ''; let err = '';
-      const status = gate.main(argv, {cwd: directory, stdout: text => {out += text;}, stderr: text => {err += text;}});
-      return {status, out, err};
-    };
-    // Every subcommand that takes ACCEPTED_CONFIG (loadRecipe); `mode` reads the CI configuration, never the recipe.
-    const commands = file => [['plan', file], ['plan', file, '.'], ['totals-plan', file], ['totals-plan', file, '.'],
-      ['changed-plan', file, '.', 'base', 'baseline.json'], ['declared-plan', file, '.', 'base'], ['mode', 'clouseau.json']];
-    const plain = commands('plain.json').map(run);
-    assert.equal(plain[0].status, 0, plain[0].err);
-    assert.equal(plain[4].status, 0, plain[4].err);
-    assert.deepEqual(commands('keyed.json').map(run), plain);
-  } finally {fs.rmSync(directory, {recursive: true, force: true});}
-}));
 
 test('the installation readers accept review_history and act exactly as without it: candidate configuration, review and check', async () => {
   const outcomes = [];
@@ -125,7 +86,7 @@ test('verification attestation binds the accepted recipe by digest only: a recip
 
 test('the review_history key is read by exactly one engine module besides the configuration readers', () => {
   const root = path.join(__dirname, '..');
-  const mentions = fs.readdirSync(path.join(root, 'src')).filter(name => name.endsWith('.cjs') && !name.endsWith('.test.cjs'))
+  const mentions = fs.readdirSync(path.join(root, 'src')).filter(name => name.endsWith('.cjs') && !name.endsWith('.test.cjs') && !name.endsWith('.int.spec.cjs'))
     .filter(name => fs.readFileSync(path.join(root, 'src', name), 'utf8').includes('review_history'));
   // incomplete.cjs only names the key in the receipt_history_changed notice; review-history.cjs only in its messages.
   assert.deepEqual(mentions.sort(), ['coverage-plan.cjs', 'incomplete.cjs', 'local-cli.cjs', 'local-git.cjs', 'review-history.cjs']);

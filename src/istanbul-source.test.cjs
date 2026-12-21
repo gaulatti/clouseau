@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const cp = require('node:child_process');
+const Module = require('node:module');
 const crypto = require('node:crypto');
 const {counterSites} = require('./istanbul-source.cjs');
 
@@ -101,9 +101,31 @@ test('the opt-in path keeps compiler erasure and parses decorators as data, neve
   assert.deepEqual(counterSites('const View = () => <div/>;', '.tsx', {decorators: true}), {statements: true, branches: false});
 });
 
-test('CLI parses stdin as data and fails closed without echoing source on syntax errors', () => {
+test('CLI parses stdin as data and fails closed without echoing source on syntax errors', t => {
   const script = path.join(__dirname, 'istanbul-source.cjs');
-  const inspect = input => cp.spawnSync(process.execPath, [script, '.js'], {input, encoding: 'utf8'});
+  const read = fs.readFileSync;
+  // Runs the script as the main module, in this process, with standard input, output and error replaced.
+  const inspect = input => {
+    const out = [], err = [], previous = {argv: process.argv, exitCode: process.exitCode, main: process.mainModule, cached: require.cache[script]};
+    const mocks = [
+      t.mock.method(fs, 'readFileSync', (file, ...rest) => (file === 0 ? input : read(file, ...rest))),
+      t.mock.method(process.stdout, 'write', text => {out.push(text); return true;}),
+      t.mock.method(process.stderr, 'write', text => {err.push(text); return true;}),
+    ];
+    process.argv = [process.argv[0], script, '.js'];
+    process.exitCode = undefined;
+    delete require.cache[script];
+    try {
+      Module._load(script, null, true);
+      return {status: process.exitCode ?? 0, stdout: out.join(''), stderr: err.join('')};
+    } finally {
+      mocks.forEach(mock => mock.mock.restore());
+      process.argv = previous.argv;
+      process.exitCode = previous.exitCode;
+      process.mainModule = previous.main;
+      require.cache[script] = previous.cached;
+    }
+  };
   const value = inspect('process.exit(99);');
   assert.equal(value.status, 0);
   assert.deepEqual(JSON.parse(value.stdout), {statements: true, branches: false});

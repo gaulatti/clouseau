@@ -5,7 +5,6 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const cp = require('node:child_process');
 const {executeVerification} = require('./local-cli.cjs');
 const {digest} = require('./acceptance.cjs');
 
@@ -129,13 +128,13 @@ test('coverage symlinks outside the checkout and directory artifacts are never r
 
 test('spawn failures and interrupted commands are explicit failures while remaining verification still executes', () => fixture(f => {
   fs.writeFileSync(f.filename, JSON.stringify(f.report()));
-  const verification = [['throw-fixture'], ['error-fixture'], ['no-result-fixture'], ['signal-fixture'], [process.execPath, '-e', 'console.log("last check ran")']];
+  const verification = [['throw-fixture'], ['error-fixture'], ['no-result-fixture'], ['signal-fixture'], ['ok-fixture']];
   const run = (program, argv, settings) => {
     if (program === 'throw-fixture') throw Object.assign(new Error('fixture spawn throw'), {code: 'EACCES'});
     if (program === 'error-fixture') return {status: null, error: new Error('fixture spawn error')};
     if (program === 'no-result-fixture') return undefined;
     if (program === 'signal-fixture') return {status: null, signal: 'SIGTERM', stderr: 'fixture process interrupted'};
-    return cp.spawnSync(program, argv, settings);
+    return {status: 0, stdout: 'last check ran\n', stderr: ''};
   };
   const result = executeVerification({...f, config: {...f.config, verification}, run});
   assert.equal(result.verification_status, 'failed');

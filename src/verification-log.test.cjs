@@ -5,8 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const cp = require('node:child_process');
-const {EventEmitter, once} = require('node:events');
+const {EventEmitter} = require('node:events');
 const {createLog, defaultLog, failureReason} = require('./verification-log.cjs');
 const {executeVerification} = require('./local-cli.cjs');
 
@@ -21,7 +20,12 @@ function checkout(t) {
 }
 const config = verification => ({version: 1, verification,
   coverage: {format: 'lcov', report: 'lcov.info', source_directory: 'src'}});
-const write = hit => [process.execPath, '-e', `require('fs').writeFileSync('lcov.info', ${JSON.stringify(lcov(hit))})`];
+// Verification commands are replayed by a fake runner: no process starts. `write-lcov` stands for a step that writes the report.
+const write = hit => ['write-lcov', String(Number(hit))];
+const fakeRun = (command, args, options) => {
+  if (command === 'write-lcov') {fs.writeFileSync(path.join(options.cwd, 'lcov.info'), lcov(Number(args[0]))); return {status: 0, stdout: '', stderr: ''};}
+  return {status: 3, stdout: '', stderr: ''};
+};
 
 function runner() {
   const fake = new EventEmitter();
@@ -34,12 +38,12 @@ function logged(t, commands) {
   const lines = []; const fake = runner();
   let clock = 0;
   const log = createLog({write: line => lines.push(line), runner: fake, now: () => (clock += 1500)});
-  const result = executeVerification({directory: checkout(t), config: config(commands), log});
+  const result = executeVerification({directory: checkout(t), config: config(commands), log, run: fakeRun});
   return {lines, fake, result};
 }
 
 test('a failing command is the last line, with its index, argv and exit status', t => {
-  const fail = [process.execPath, '-e', 'process.exit(3)'];
+  const fail = ['fail-step'];
   const {lines, fake, result} = logged(t, [write(1), fail]);
   assert.equal(lines.length, 4);
   assert.match(lines[1], /^clouseau: command 1 .*: exit status 0 after 1\.5s$/);
@@ -93,22 +97,10 @@ test('a signalled command ends the step with the interruption reason; a timeout 
   assert.equal(lines.at(-1), 'clouseau: failed: verification interrupted by a signal (SIGTERM) during command 2 ["slow"]');
 });
 
-test('SIGTERM to a running step prints the interruption reason', async t => {
-  const directory = checkout(t);
-  const script = `const {executeVerification} = require(${JSON.stringify(path.join(__dirname, 'local-cli.cjs'))});
-    executeVerification({directory: ${JSON.stringify(directory)}, config: ${JSON.stringify(config([[process.execPath, '-e', 'process.stdout.write("x"); setTimeout(() => {}, 30000)']]))}});`;
-  const child = cp.spawn(process.execPath, ['-e', script], {detached: true, env: {...process.env, GITHUB_ACTIONS: 'true'}});
-  let stderr = '';
-  child.stderr.setEncoding('utf8').on('data', text => {
-    stderr += text;
-    if (/command 1 .* started/.test(stderr) && !stderr.includes('failed')) setTimeout(() => {try {process.kill(-child.pid, 'SIGTERM');} catch {}}, 500);
-  });
-  const [code] = await once(child, 'close');
-  assert.equal(code, 143);
-  assert.match(stderr, /clouseau: failed: verification interrupted by a signal \(SIGTERM\) during command 1 /);
-});
-
-test('only a real run inside GitHub Actions is narrated', () => {
+test('only a real run inside GitHub Actions is narrated', t => {
+  // child_process.spawnSync is replaced by a mock, so the identity check never reaches a real process.
+  const cp = require('node:child_process');
+  t.mock.method(cp, 'spawnSync', () => ({status: 0}));
   assert.equal(defaultLog(cp.spawnSync, {}), null);
   assert.equal(defaultLog(() => {}, {GITHUB_ACTIONS: 'true'}), null);
   const log = defaultLog(cp.spawnSync, {GITHUB_ACTIONS: 'true'});

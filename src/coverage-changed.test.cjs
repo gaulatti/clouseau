@@ -2,7 +2,6 @@
 const {everyOptional} = require('../test/local-optional-keys.cjs');
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const cp = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -11,11 +10,13 @@ const changed = require('./coverage-changed.cjs');
 const {validateConfig} = require('./config.cjs');
 const valid = require('../examples/colombo.json');
 
-const sh = (cwd, ...argv) => cp.execFileSync(argv[0], argv.slice(1), {cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']});
+// git is an in-memory fake: no unit test spawns a real process.
+const {install, sh} = require('../test/fake-git.cjs');
 
 // A git repository whose `main` holds `base` and whose HEAD holds `head` (file name -> text).
 function repository(base, head, run) {
   const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'clouseau-changed-')));
+  const restore = install();
   try {
     sh(directory, 'git', 'init', '-q', '-b', 'main');
     sh(directory, 'git', 'config', 'user.email', 'a@example.test');
@@ -34,7 +35,10 @@ function repository(base, head, run) {
     apply(base);
     apply(head);
     return run(directory);
-  } finally {fs.rmSync(directory, {recursive: true, force: true});}
+  } finally {
+    restore();
+    fs.rmSync(directory, {recursive: true, force: true});
+  }
 }
 
 test('the mode defaults to exact, is validated, and selects wording without altering the default text', () => {

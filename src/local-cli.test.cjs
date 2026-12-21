@@ -48,19 +48,20 @@ test('CLI argument and identity setup are explicit and never return private mate
     assert.equal(identity.public_identity.github_actor, 'fixture-author');
     assert.ok(!JSON.stringify(identity).includes('PRIVATE KEY'));
     assert.equal(fs.statSync(identity.identity_file).mode & 0o777, 0o600);
-    // External action bundles have no .git metadata. Exercise the Git boundary
-    // in a real temporary repository, independently of the engine's location.
-    const runner = path.join(state, 'runner'); fs.mkdirSync(runner);
-    git(runner, ['init', '-q', '-b', 'main']);
-    git(runner, ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--allow-empty', '-qm', 'test: runner fixture']);
-    const expectedSha = git(runner, ['rev-parse', 'HEAD']).trim();
-    const execute = require('node:child_process').execFileSync;
-    t.mock.method(require('node:child_process'), 'execFileSync', (program, args, settings) => {
+    // External action bundles have no .git metadata. Exercise the Git boundary against an in-memory git, independently of
+    // the engine's location; the same check on a real repository is not run by CI.
+    const expectedSha = 'c'.repeat(40);
+    let dirty = false;
+    t.mock.method(require('node:child_process'), 'execFileSync', (program, args) => {
       assert.equal(program, 'git');
-      return execute(program, ['-C', runner, ...args.slice(2)], settings);
+      assert.equal(args[0], '-C');
+      const command = args.slice(2);
+      if (command[0] === 'rev-parse') return `${expectedSha}\n`;
+      assert.deepEqual(command, ['status', '--porcelain']);
+      return dirty ? ' M uncommitted\n' : '';
     });
     assert.equal(installation().sha, expectedSha); assert.equal(installation().clean, true);
-    fs.writeFileSync(path.join(runner, 'uncommitted'), 'fixture');
+    dirty = true;
     assert.equal(installation().clean, false);
     t.mock.restoreAll();
     assert.ok(stateDirectory().endsWith('/.local/share/clouseau'));

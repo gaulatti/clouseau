@@ -2,7 +2,6 @@
 // lcov parts that declare their own source suffixes (Swift and Rust style reports).
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const cp = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -11,11 +10,13 @@ const {coverageParts} = require('./coverage-plan.cjs');
 const {validPartShape, validateSourceSuffixes} = require('./coverage-util.cjs');
 const {scopeFor} = require('./coverage-scope.cjs');
 
-const sh = (cwd, ...argv) => cp.execFileSync(argv[0], argv.slice(1), {cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']});
+// git is an in-memory fake: no unit test spawns a real process.
+const {install, sh} = require('../test/fake-git.cjs');
 
 // A committed repository: `base` on main, `head` on top of it.
 function repository(base, head, run) {
   const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'clouseau-suffix-')));
+  const restore = install();
   try {
     sh(directory, 'git', 'init', '-q', '-b', 'main');
     sh(directory, 'git', 'config', 'user.email', 'a@example.test');
@@ -30,7 +31,10 @@ function repository(base, head, run) {
     }
     sh(directory, 'git', 'branch', 'base', 'HEAD~1');
     return run(directory);
-  } finally {fs.rmSync(directory, {recursive: true, force: true});}
+  } finally {
+    restore();
+    fs.rmSync(directory, {recursive: true, force: true});
+  }
 }
 
 // llvm-cov export -format=lcov: absolute SF paths, DA lines, and BRF:0/BRH:0 with no BRDA records.

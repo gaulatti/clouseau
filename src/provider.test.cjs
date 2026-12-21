@@ -268,12 +268,13 @@ test('the review transport runs an injected fetch with the provider key unset, a
   }
 });
 
-test('a separate process with no provider key runs the review transport', () => {
-  const {spawnSync} = require('node:child_process');
-  const env = {...process.env}; delete env.DEEPSEEK_API_KEY;
-  const script = `const {requestReview} = require('./src/provider.cjs');
-    requestReview({messages: [], wait: async () => {}, fetchImpl: async () => ({ok: true, json: async () => ({choices: [{finish_reason: 'stop', message: {content: 'ok'}}]})})})
-      .then(result => { if (result.content !== 'ok') process.exit(2); }, () => process.exit(3));`;
-  const run = spawnSync(process.execPath, ['-e', script], {cwd: require('node:path').join(__dirname, '..'), env});
-  assert.equal(run.status, 0, String(run.stderr));
+test('a run with no provider key in the environment still runs the review transport', async () => {
+  const original = process.env.DEEPSEEK_API_KEY;
+  delete process.env.DEEPSEEK_API_KEY;
+  try {
+    const result = await requestReview({messages: [], wait: async () => {}, fetchImpl: async () => response(completion('stop', 'ok'))});
+    assert.deepEqual(result, {content: 'ok'});
+  } finally {
+    if (original === undefined) delete process.env.DEEPSEEK_API_KEY; else process.env.DEEPSEEK_API_KEY = original;
+  }
 });

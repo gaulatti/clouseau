@@ -1,7 +1,6 @@
 'use strict';
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const cp = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -135,11 +134,13 @@ test('per-file minimums check every file and cap the listed shortfalls', () => {
   }
 });
 
-const sh = (cwd, ...argv) => cp.execFileSync(argv[0], argv.slice(1), {cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']});
+// git is an in-memory fake: no unit test spawns a real process.
+const {install, sh} = require('../test/fake-git.cjs');
 
 // A git repository with branch `base` holding `base` files and HEAD holding `head` files (name -> text, null removes).
 function repository(base, head, run) {
   const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'clouseau-declared-')));
+  const restore = install();
   try {
     sh(directory, 'git', 'init', '-q', '-b', 'main');
     sh(directory, 'git', 'config', 'user.email', 'a@example.test');
@@ -159,7 +160,10 @@ function repository(base, head, run) {
     sh(directory, 'git', 'branch', 'base');
     apply(head);
     return run(directory);
-  } finally {fs.rmSync(directory, {recursive: true, force: true});}
+  } finally {
+    restore();
+    fs.rmSync(directory, {recursive: true, force: true});
+  }
 }
 
 test('the declaration is read from the base revision, never from the head', () => repository(

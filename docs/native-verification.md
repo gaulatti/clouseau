@@ -74,11 +74,17 @@ Compact successful reporting does not change the tests executed or any gate.
 
 ## Test file naming and CI selection
 
-CI runs only unit tests. A unit test file is `*.test.cjs` and mocks every
-dependency it uses (database, cache, HTTP and API clients, queues, and network
-or filesystem services, with clocks where relevant); a unit test may write a
-temporary directory it removes afterwards. The workflow and
-`scripts/verify-coverage` select `src/*.test.cjs` only.
+CI runs only unit tests. A unit test file is `*.test.cjs`. It mocks the
+database, cache, HTTP and API clients, queues, network services and clocks, and
+replays recorded or in-memory data in place of a subprocess (for example
+`src/v8-coverage.test.cjs` replays recorded V8 reports and
+`src/verification-log.test.cjs` passes a fake command runner). A unit test may
+still create a short-lived private directory with `fs.mkdtemp` and remove it
+afterwards; that is the only real filesystem use the unit gate allows, and it
+never reaches the network. Tests that start a real subprocess (git, bash, node
+or a coverage tool) use the integration filename and are not part of the
+workflow gate. The workflow and `scripts/verify-coverage` select
+`src/*.test.cjs` only.
 
 Tests that touch a real database, cache, HTTP or queue client, or that read
 committed native coverage output or run a real coverage tool, are integration

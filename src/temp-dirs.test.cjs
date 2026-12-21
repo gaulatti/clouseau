@@ -5,7 +5,6 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const {spawn} = require('node:child_process');
 const temp = require('./temp-dirs.cjs');
 const attestation = require('./verification-attestation.cjs');
 const {digest} = require('./acceptance.cjs');
@@ -54,11 +53,57 @@ test('create returns a private directory under the temp directory and dispose re
   temp.dispose('not\0valid');
 });
 
-test('the state and work directories live under the home directory, never under the system temp directory', () => {
-  assert.equal(temp.stateDirectory(), path.join(os.homedir(), '.local/share/clouseau'));
-  assert.equal(temp.workDirectory(), path.join(os.homedir(), '.local/share/clouseau/work'));
+test('the state and work directories live under the home directory, never under the system temp directory', t => {
+  // The real temp and home directories depend on the machine (TMPDIR may sit above HOME), so both are mocked.
+  const home = '/clouseau-home';
+  const tmp = '/clouseau-tmp';
+  t.mock.method(os, 'homedir', () => home);
+  t.mock.method(os, 'tmpdir', () => tmp);
+  t.mock.method(fs, 'realpathSync', target => (target === tmp ? '/clouseau-private-tmp' : target));
+  assert.equal(temp.stateDirectory(), path.join(home, '.local/share/clouseau'));
+  assert.equal(temp.workDirectory(), path.join(home, '.local/share/clouseau/work'));
   assert.equal(temp.workDirectory('/state'), path.join('/state', 'work'));
-  for (const tmp of new Set([os.tmpdir(), fs.realpathSync(os.tmpdir())])) assert.ok(!temp.workDirectory().startsWith(tmp + path.sep));
+  for (const directory of new Set([os.tmpdir(), fs.realpathSync(os.tmpdir())])) assert.ok(!temp.workDirectory().startsWith(directory + path.sep));
+});
+
+// The exit and signal listeners are registered once, on the first create, so a fresh module instance is loaded with
+// process.on, process.exit and the filesystem mocked. Nothing real is signalled, spawned or removed.
+test('the exit and signal listeners dispose live directories and end with the conventional status', t => {
+  const listeners = new Map();
+  t.mock.method(process, 'on', (event, listener) => { listeners.set(event, listener); return process; });
+  const exits = [];
+  t.mock.method(process, 'exit', code => { exits.push(code); });
+  const made = [];
+  const removed = [];
+  let sequence = 0;
+  t.mock.method(fs, 'mkdirSync', () => undefined);
+  t.mock.method(fs, 'mkdtempSync', prefix => `${prefix}${String(sequence++).padStart(6, '0')}`);
+  t.mock.method(fs, 'rmSync', target => { removed.push(target); });
+  const file = require.resolve('./temp-dirs.cjs');
+  const cached = require.cache[file];
+  delete require.cache[file];
+  t.after(() => { require.cache[file] = cached; });
+  const fresh = require(file);
+  const create = () => { const directory = fresh.create('clouseau-base-'); made.push(directory); return directory; };
+
+  const first = create(); const second = create();
+  assert.deepEqual([...listeners.keys()].sort(), ['SIGHUP', 'SIGINT', 'SIGTERM', 'exit']);
+  listeners.get('SIGINT')();
+  assert.deepEqual(exits, [130]);
+  assert.deepEqual(removed, [first, second]);
+
+  const third = create();
+  listeners.get('exit')();
+  assert.deepEqual(removed, [first, second, third]);
+
+  for (const [signal, status] of [['SIGTERM', 143], ['SIGHUP', 129]]) {
+    const directory = create();
+    listeners.get(signal)();
+    assert.equal(exits.at(-1), status, signal);
+    assert.equal(removed.at(-1), directory, signal);
+  }
+  assert.deepEqual(exits, [130, 143, 129]);
+  assert.equal(made.length, 5);
 });
 
 test('create under a stated root makes a missing root private and the directory inside it', t => {
@@ -106,44 +151,6 @@ test('sweepStale ignores an unreadable temp directory and entries it cannot remo
   old(stuck); fs.chmodSync(root, 0o500);
   try {assert.equal(temp.sweepStale({root}), 0);} finally {fs.chmodSync(root, 0o700);}
   assert.equal(fs.existsSync(stuck), true);
-});
-
-// A real process creates a directory in the temp directory and a base checkout directory in the work directory, then ends the stated way.
-function lifecycle(t, ending) {
-  const root = scratch(t);
-  const home = scratch(t);
-  const work = path.join(home, '.local/share/clouseau/work');
-  const script = `const temp = require(${JSON.stringify(path.join(__dirname, 'temp-dirs.cjs'))});
-    require('node:fs').writeFileSync(temp.create('clouseau-harness-') + '/f', 'x');
-    require('node:fs').writeFileSync(temp.create('clouseau-base-', temp.workDirectory()) + '/f', 'x'); ${ending}`;
-  const child = spawn(process.execPath, ['-e', script], {env: {...process.env, TMPDIR: root, HOME: home}, stdio: 'ignore'});
-  return new Promise(resolve => child.on('close', () => resolve({left: [...fs.readdirSync(root), ...fs.readdirSync(work)]})));
-}
-
-test('a process that returns, exits or throws leaves no directory behind', async t => {
-  for (const ending of ['', 'process.exit(3);', 'throw new Error("boom");']) {
-    const result = await lifecycle(t, ending);
-    assert.deepEqual(result.left, [], `ending ${JSON.stringify(ending)}`);
-  }
-});
-
-test('SIGINT, SIGTERM and SIGHUP remove the directories and end the process with the conventional status', async t => {
-  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
-    const root = scratch(t);
-    const home = scratch(t);
-    const work = path.join(home, '.local/share/clouseau/work');
-    const script = `const temp = require(${JSON.stringify(path.join(__dirname, 'temp-dirs.cjs'))});
-      temp.create('clouseau-harness-'); temp.create('clouseau-base-', temp.workDirectory()); console.log('ready'); setInterval(() => {}, 1000);`;
-    const child = spawn(process.execPath, ['-e', script], {env: {...process.env, TMPDIR: root, HOME: home}, stdio: ['ignore', 'pipe', 'ignore']});
-    const ended = new Promise(resolve => child.on('close', (code, by) => resolve({code, by})));
-    await new Promise(resolve => child.stdout.once('data', resolve));
-    assert.equal(fs.readdirSync(root).length, 1);
-    assert.equal(fs.readdirSync(work).length, 1);
-    child.kill(signal);
-    assert.deepEqual(await ended, {code: 128 + os.constants.signals[signal], by: null}, signal);
-    assert.deepEqual(fs.readdirSync(root), [], signal);
-    assert.deepEqual(fs.readdirSync(work), [], signal);
-  }
 });
 
 test('a base revision that cannot be checked out leaves nothing in the temp or work directory', async t => {

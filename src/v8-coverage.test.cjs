@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const {spawnSync} = require('node:child_process');
+const {pathToFileURL} = require('node:url');
 const {evaluate, gate, paint, toLcov, toReport} = require('./v8-coverage.cjs');
 
 const MODULE = `'use strict';
@@ -33,15 +33,27 @@ function project(files = {}) {
   return root;
 }
 
-// One real Node process per call list, each writing its own raw V8 report.
+// Raw V8 reports recorded once from a real run of MODULE for each call list; the unit tests replay them and start no process.
+const RECORDED = {
+  '[]': [{"scriptId":"86","url":"@@","functions":[{"functionName":"","ranges":[{"startOffset":0,"endOffset":132,"count":1}],"isBlockCoverage":true},{"functionName":"pick","ranges":[{"startOffset":14,"endOffset":106,"count":0}],"isBlockCoverage":false}]}],
+  '[3]': [{"scriptId":"86","url":"@@","functions":[{"functionName":"","ranges":[{"startOffset":0,"endOffset":132,"count":1}],"isBlockCoverage":true},{"functionName":"pick","ranges":[{"startOffset":14,"endOffset":106,"count":1},{"startOffset":67,"endOffset":74,"count":0},{"startOffset":88,"endOffset":105,"count":0}],"isBlockCoverage":true}]}],
+  '[3,3,3,2]': [{"scriptId":"86","url":"@@","functions":[{"functionName":"","ranges":[{"startOffset":0,"endOffset":132,"count":1}],"isBlockCoverage":true},{"functionName":"pick","ranges":[{"startOffset":14,"endOffset":106,"count":4},{"startOffset":67,"endOffset":74,"count":1},{"startOffset":75,"endOffset":83,"count":3},{"startOffset":88,"endOffset":105,"count":0}],"isBlockCoverage":true}]}],
+  '[2]': [{"scriptId":"86","url":"@@","functions":[{"functionName":"","ranges":[{"startOffset":0,"endOffset":132,"count":1}],"isBlockCoverage":true},{"functionName":"pick","ranges":[{"startOffset":14,"endOffset":106,"count":1},{"startOffset":75,"endOffset":83,"count":0},{"startOffset":88,"endOffset":105,"count":0}],"isBlockCoverage":true}]}],
+  '[1]': [{"scriptId":"86","url":"@@","functions":[{"functionName":"","ranges":[{"startOffset":0,"endOffset":132,"count":1}],"isBlockCoverage":true},{"functionName":"pick","ranges":[{"startOffset":14,"endOffset":106,"count":1},{"startOffset":46,"endOffset":88,"count":0}],"isBlockCoverage":true}]}],
+  '[1,1]': [{"scriptId":"86","url":"@@","functions":[{"functionName":"","ranges":[{"startOffset":0,"endOffset":132,"count":1}],"isBlockCoverage":true},{"functionName":"pick","ranges":[{"startOffset":14,"endOffset":106,"count":2},{"startOffset":46,"endOffset":88,"count":0}],"isBlockCoverage":true}]}],
+  '[1,2,3]': [{"scriptId":"86","url":"@@","functions":[{"functionName":"","ranges":[{"startOffset":0,"endOffset":132,"count":1}],"isBlockCoverage":true},{"functionName":"pick","ranges":[{"startOffset":14,"endOffset":106,"count":3},{"startOffset":46,"endOffset":88,"count":2},{"startOffset":67,"endOffset":74,"count":1},{"startOffset":75,"endOffset":83,"count":1},{"startOffset":88,"endOffset":105,"count":1}],"isBlockCoverage":true}]}],
+};
+const NODE_INTERNAL = {scriptId: '1', url: 'node:internal/main/eval_string', functions: [{functionName: '', isBlockCoverage: false, ranges: [{startOffset: 0, endOffset: 9, count: 1}]}]};
 let launched = 0;
 function processes(root, callLists) {
   return callLists.map(calls => {
     const directory = path.join(root, `raw-${launched++}`);
-    const run = spawnSync(process.execPath, ['-e', `const {pick} = require(${JSON.stringify(path.join(root, 'src/m.cjs'))}); for (const n of ${JSON.stringify(calls)}) pick(n);`],
-      {env: {...process.env, NODE_V8_COVERAGE: directory}});
-    assert.equal(run.status, 0, String(run.stderr));
-    return path.join(directory, fs.readdirSync(directory).find(name => name.startsWith('coverage-')));
+    fs.mkdirSync(directory);
+    const url = pathToFileURL(path.join(root, 'src/m.cjs')).href;
+    const result = [NODE_INTERNAL, ...RECORDED[JSON.stringify(calls)].map(script => ({...script, url}))];
+    const file = path.join(directory, `coverage-${launched}-1-0.json`);
+    fs.writeFileSync(file, JSON.stringify({result}));
+    return file;
   });
 }
 
@@ -132,21 +144,20 @@ test('LCOV and the text report describe lines and branches and files without bra
   assert.match(toReport(measured.slice(1)), /Coverage is 100% for lines and branches\.\n$/);
 });
 
-test('the gate command writes LCOV and exits nonzero only when coverage is incomplete', () => {
+test('the gate returns zero and writes LCOV only when coverage is complete, one when a path was not executed', () => {
   const root = project();
-  const script = path.join(__dirname, '../scripts/v8-coverage-gate.cjs');
+  const written = [];
   const run = (calls, label) => {
     const lcov = path.join(root, `${label}.lcov`);
-    const coverage = combine(root, processes(root, calls), label);
-    const result = spawnSync(process.execPath, [script, coverage, lcov, root], {encoding: 'utf8'});
-    return {...result, lcov: fs.readFileSync(lcov, 'utf8')};
+    const status = gate({root, source: 'src', coverage: combine(root, processes(root, calls), label), lcov, stdout: {write: text => written.push(text)}});
+    return {status, lcov: fs.readFileSync(lcov, 'utf8')};
   };
   const complete = run([[1, 2, 3]], 'complete');
-  assert.equal(complete.status, 0, complete.stderr);
-  assert.match(complete.stdout, /src\/m\.cjs \| line 100\.00% \| branch 100\.00%/);
+  assert.equal(complete.status, 0);
   assert.match(complete.lcov, /^TN:\nSF:src\/m\.cjs\n/);
+  assert.match(written[0], /src\/m\.cjs \| line 100\.00% \| branch 100\.00%/);
   const gap = run([[1]], 'gap');
   assert.equal(gap.status, 1);
-  assert.match(gap.stdout, /Coverage is below 100%/);
+  assert.match(written[1], /Coverage is below 100%/);
   assert.match(gap.lcov, /BRDA:3,\d+,0,0/);
 });
