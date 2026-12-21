@@ -1,4 +1,5 @@
 'use strict';
+// Filesystem- and process-backed integration spec (bin-sweep.int.spec.cjs): it runs the entry point in a child process and creates temp and work directories, so no CI unit-test command runs it. Run it with `node --test src/bin-sweep.int.spec.cjs`.
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const cp = require('node:child_process');

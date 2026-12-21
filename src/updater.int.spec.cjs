@@ -1,4 +1,5 @@
 'use strict';
+// Filesystem-, git- and bash-backed integration spec (updater.int.spec.cjs): it creates git repositories and runs the updater script, so no CI unit-test command runs it. Run it with `node --test src/updater.int.spec.cjs`.
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
