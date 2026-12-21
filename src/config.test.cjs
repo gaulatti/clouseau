@@ -26,22 +26,23 @@ test('configuration is explicit and cannot omit technical or owner requirements'
   assert.equal(validateConfig({...valid, deployment: null}).deployment, null);
 });
 
-test('trusted configuration loading validates files and rejects missing or malformed input', () => {
+test('trusted configuration loading validates files and rejects missing or malformed input', t => {
   const fs = require('node:fs');
-  const os = require('node:os');
-  const path = require('node:path');
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'clouseau-config-'));
-  try {
-    const filename = path.join(directory, 'config.json');
-    fs.writeFileSync(filename, JSON.stringify(valid));
-    assert.deepEqual(loadConfig(filename), valid);
-    assert.throws(() => loadConfig(), /trusted repository configuration/);
-    assert.throws(() => loadConfig(path.join(directory, 'missing.json')), /ENOENT/);
-    fs.writeFileSync(filename, 'invalid');
-    assert.throws(() => loadConfig(filename), SyntaxError);
-    fs.writeFileSync(filename, '{}');
-    assert.throws(() => loadConfig(filename), /Invalid Clouseau/);
-  } finally { fs.rmSync(directory, {recursive: true}); }
+  const files = new Map();
+  // Every file is in memory: fs.readFileSync answers from this map, and an unknown path fails as ENOENT.
+  t.mock.method(fs, 'readFileSync', name => {
+    if (!files.has(name)) throw Object.assign(new Error(`ENOENT: no such file or directory, open '${name}'`), {code: 'ENOENT'});
+    return files.get(name);
+  });
+  const filename = '/virtual/clouseau/config.json';
+  files.set(filename, JSON.stringify(valid));
+  assert.deepEqual(loadConfig(filename), valid);
+  assert.throws(() => loadConfig(), /trusted repository configuration/);
+  assert.throws(() => loadConfig('/virtual/clouseau/missing.json'), /ENOENT/);
+  files.set(filename, 'invalid');
+  assert.throws(() => loadConfig(filename), SyntaxError);
+  files.set(filename, '{}');
+  assert.throws(() => loadConfig(filename), /Invalid Clouseau/);
 });
 
 test('version two explicitly selects bounded qualified model roles and cannot alter policy thresholds', () => {
@@ -57,9 +58,13 @@ test('version two explicitly selects bounded qualified model roles and cannot al
   ]) {const changed = structuredClone(config); mutate(changed); assert.throws(() => validateConfig(changed), /acceptance configuration/);}
 });
 
-test('receipt trust cannot be silently attached to the legacy reviewer', async () => {
-  const fixture = await require('../test/local-review-fixture.cjs').fixture();
-  assert.throws(() => validateConfig({...valid, version: 1, local_review: fixture.trust}), /protocol version two/);
+test('receipt trust cannot be silently attached to the legacy reviewer', () => {
+  // A complete trust policy with a generated key: only the protocol version is wrong, and no case directory is built.
+  const {publicKey} = require('node:crypto').generateKeyPairSync('ed25519');
+  const trust = {mode: 'required', reviewer_digest: 'd'.repeat(64), max_age_seconds: 172800,
+    keys: [{id: 'test-runner', issuer: 'fictional-runner', github_actor: 'fixture-author', revoked: false,
+      public_key: publicKey.export({type: 'spki', format: 'pem'})}]};
+  assert.throws(() => validateConfig({...valid, version: 1, local_review: trust}), /protocol version two/);
 });
 
 test('manual merge policy must be explicitly selected in accepted protocol-two configuration', () => {
