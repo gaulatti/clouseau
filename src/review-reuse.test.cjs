@@ -1,5 +1,7 @@
 'use strict';
-const {test} = require('node:test');
+const {test, beforeEach} = require('node:test');
+const memoryFs = require('../test/memory-fs.cjs');
+beforeEach(t => memoryFs(t));
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');

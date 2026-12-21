@@ -1,12 +1,8 @@
 'use strict';
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
-const {fixture, harness} = require('../test/bootstrap-cli-fixture.cjs');
 const normal = require('./local-cli.cjs');
 const cli = require('./installation-cli.cjs');
-const bootstrap = require('./installation-bootstrap.cjs');
 
 test('help and every usage error list every command with one line each and name the accepted options', async () => {
   const {LOCAL, INSTALLATION} = require('./cli-usage.cjs');

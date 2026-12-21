@@ -679,7 +679,7 @@ inside a hunk's context) does refresh review the merged head, as it does without
 updates the branch is therefore the author: by `clouseau refresh`, by GitHub's "Update branch" (`gh pr update-branch`), or by a
 plain merge and push; the workflow token cannot, because its push starts no verification. A merge commit that leaves the
 diff unchanged keeps the receipt valid end to end, at the assessment and at the gate (`verifyRecord`, and `verifySources` at
-the gate's write boundary), which `src/acceptance-controller-binding.test.cjs` proves through an assessment and gate approval
+the gate's write boundary), which `src/acceptance-controller-binding.int.spec.cjs` proves through an assessment and gate approval
 of the merged head with zero AI calls. A receipt that no longer covers the diff is refreshed or renewed as usual.
 
 `updated` never pushes a head that fails a cheap deterministic invariant of the repository; it does not run the verification
@@ -770,7 +770,7 @@ the diff, the receipt no longer covers it and the new head is verified and revie
 `expected_head_sha` makes GitHub refuse if the head moved meanwhile. A rerun of the old head's gate sees the new head, so it
 is not a base-only move and requests nothing: the same (head, base) is updated at most once. The new head's assessment carries
 the new base, so it requests another update only if the base moves again. Updating a branch never moves the base, so two pull
-requests cannot update each other. `src/acceptance-controller-base-moved.test.cjs` and `src/base-reconcile-base-moved.test.cjs`
+requests cannot update each other. `src/acceptance-controller-base-moved.int.spec.cjs` and `src/base-reconcile-base-moved.test.cjs`
 prove these at the gate (both base-move checks, including the private-merge boundary) and at reconciliation.
 
 ### Renewing a receipt that no longer verifies
@@ -1421,6 +1421,6 @@ per-unit sizes (view, owned, shared, manifest, foreign hunks, estimated prompt),
 limit and the signed receipt (one file, or a multi-part receipt) size, then runs the real unit runner against a fake harness and prints the
 EXACT prompt characters of every unit and integration session. No AI, network or secret is used. For `02618a9`
 it gives 4 units, a 1.55M combined snapshot, a 1.70M record (59.5% of the single-receipt limit) and a largest estimated prompt of about 570K characters.
-`src/chunked-measure.test.cjs` asserts these bounds and that every size which used to be refused (170 files, more than 8 units,
+`src/chunked-measure.int.spec.cjs` asserts these bounds and that every size which used to be refused (170 files, more than 8 units,
 a record over the signing limit, roughly 500 paths, a file over 300,000 bytes, a unit over the unit budget, a file of
 millions of characters, a single line of a million) is partitioned, reviewed, merged, signed and verified.

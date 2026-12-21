@@ -377,9 +377,21 @@ bake windows, and ticket closure remain separate delivery work.
 node --test src/*.test.cjs
 ```
 
-This unit-test command intentionally excludes the Go toolchain integration test.
-Run that test explicitly with `node --test src/coverage-gate.int.spec.cjs` when
-validating generated Go coverage profiles.
+This command selects unit tests with mocked dependencies. Filesystem, repository,
+fixture and subprocess scenarios stay in `src/*.int.spec.cjs` and are excluded
+from CI, the action, coverage verification and archive verification. Pure checks
+from mixed suites remain in `src/*.test.cjs`. Run an integration spec explicitly
+when validating its real dependencies.
+
+For the fixture boundary regression, run `node --test test/unit-boundary.int.spec.cjs`.
+For a focused unit regression that rejects unmocked filesystem mutations and
+subprocess launches, preload `test/unit-io-guard.cjs`, for example:
+
+```sh
+node --require ./test/unit-io-guard.cjs --test src/local-agent.test.cjs src/coverage-changed.test.cjs
+```
+
+Filesystem-backed behavior also has unit coverage using closed in-memory filesystem mocks (`test/memory-fs.cjs`); missing virtual paths fail instead of reading the host filesystem. Integration specs remain available for real-I/O checks and are excluded from CI.
 
 Clouseau's own CI also requires exactly 100% line and branch coverage across
 all production JavaScript modules. New source files are included

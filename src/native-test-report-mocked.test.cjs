@@ -14,7 +14,7 @@ const {EventEmitter} = require('node:events');
 const {Readable, Writable} = require('node:stream');
 
 const reporter = path.join(__dirname, 'native-test-report.cjs');
-const reporterSource = fs.readFileSync(reporter, 'utf8');
+let reporterSource;
 const sha = value => crypto.createHash('sha256').update(value).digest('hex');
 const ARTIFACTS = '/virtual/artifacts';
 const DESTINATION = '--test-reporter-destination=';
@@ -27,8 +27,19 @@ const dispatch = (file, argv, options) => world.spawn(file, argv, options);
 const original = cp.spawn;
 delete require.cache[require.resolve(reporter)];
 cp.spawn = dispatch;
-const {reportTests} = require(reporter);
-cp.spawn = original;
+// Capture bytes already supplied by Node's module loader; the unit itself never reads a real file.
+const compile = Module.prototype._compile;
+Module.prototype._compile = function(source, filename) {
+  if (filename === reporter) reporterSource = source;
+  return compile.call(this, source, filename);
+};
+let reportTests;
+try {
+  ({reportTests} = require(reporter));
+} finally {
+  Module.prototype._compile = compile;
+  cp.spawn = original;
+}
 
 function newWorld(overrides) {
   const plan = {pid: 4242, stdout: [], stderr: [], spec: null, error: null, code: 0, signal: null, manual: false, ...overrides};

@@ -1,19 +1,27 @@
 'use strict';
-// Owner confirmation under the protected local_review.confirmation setting (with binding "diff"). Kept apart from policy.test.cjs so a change here does not resend that file as review evidence.
+// Filesystem/process scenarios are preserved in policy-binding.int.spec.cjs.
 const {test} = require('node:test');
+
 const assert = require('node:assert/strict');
+
 const {createPolicy} = require('./policy.cjs');
 
 const config = require('../test/fixtures/config.json');
+
 const repo = {owner: 'example', repo: 'local-fixture'};
+
 const BASE = 'b'.repeat(40);
+
 const OLD = 'a'.repeat(40);
+
 const HEAD = 'c'.repeat(40);
+
 const OTHER = 'd'.repeat(40);
+
 const patch = (line = 'one') => `@@ -1,2 +1,2 @@\n context\n-old\n+${line}`;
+
 const file = (extra = {}) => ({filename: 'src/handler.js', status: 'modified', patch: patch(), ...extra});
 
-// A pull request whose head `HEAD` updated an earlier head `OLD` by merging a new base `BASE`.
 function world({live = [file()], earlier = [file()], lineage = 'ahead', comments = [], reviews = [], failure = null, mergeBase = BASE, contents = {},
   forcePushes = [], tips = {}, timeline = null} = {}) {
   const calls = [];
@@ -51,7 +59,9 @@ function world({live = [file()], earlier = [file()], lineage = 'ahead', comments
   // A policy of its own: confirmations are cached per policy, one per run.
   return {github, pr, calls, policy: createPolicy(config, {intentDiff: true})};
 }
+
 const comment = (sha, extra = {}) => ({id: 31, user: {login: 'gaulatti', type: 'User'}, body: `/approve-intent ${sha}`, ...extra});
+
 const policies = {plain: createPolicy(config)};
 
 test('without the binding an owner confirmation names the exact head, as before', async () => {
@@ -135,15 +145,6 @@ test('under confirmation "diff" an earlier confirmation never carries across a b
   assert.equal(await unknown.policy.maintainerConfirmed(unknown.github, repo, unknown.pr), false, 'no merge base, no match');
 });
 
-test('the confirmation setting is valid only as "diff" and only together with binding "diff"', async () => {
-  const {validateTrust} = require('./local-receipt.cjs');
-  const {fixture} = require('../test/local-review-fixture.cjs');
-  const f = await fixture();
-  assert.doesNotThrow(() => validateTrust({...f.trust, binding: 'diff', confirmation: 'diff'}));
-  assert.throws(() => validateTrust({...f.trust, confirmation: 'diff'}), /confirmation must be "diff" when set, and only together with binding "diff"/);
-  for (const value of ['head', '', null, true]) assert.throws(() => validateTrust({...f.trust, binding: 'diff', confirmation: value}), /confirmation must be/);
-});
-
 test('a version 2 configuration lets a confirmation follow the diff only with confirmation and binding both "diff"', () => {
   const {confirmationFollowsDiff} = require('./policy.cjs');
   assert.equal(confirmationFollowsDiff({binding: 'diff', confirmation: 'diff'}), true);
@@ -188,25 +189,6 @@ test('under confirmation "diff" a failed comparison is not cached, so a retry co
   assert.ok(f.calls.length > failed, 'the retry compared again instead of replaying the failure');
 });
 
-test('a version 2 configuration wires local_review.confirmation into the policy end to end', async () => {
-  const {fixture} = require('../test/local-review-fixture.cjs');
-  const trust = (await fixture()).trust;
-  const v2 = localReview => createPolicy({...config, version: 2, repository_policy: '.github/clouseau.md', readme: 'README.md',
-    acceptance: {examiner: 'deepseek-flash', challenger: 'deepseek-v4-pro', grader: 'routed', grading_model: 'deepseek-flash', repair_attempts: 2},
-    local_review: {...trust, ...localReview}});
-  const decide = async policy => {
-    const f = world();
-    return policy.commentConfirms(f.github, repo, f.pr, `/approve-intent ${OLD}`, {exact: true});
-  };
-  assert.equal(await decide(v2({binding: 'diff', confirmation: 'diff'})), true, 'both set: the confirmation follows the diff');
-  assert.equal(await decide(v2({binding: 'diff'})), false, 'binding alone: the exact head only');
-  assert.equal(await decide(v2({})), false, 'neither: the exact head only');
-  assert.throws(() => v2({confirmation: 'diff'}), /only together with binding "diff"/);
-});
-
-// The gate and the reassessment it starts, driven end to end for a protected-control change (the hold a local receipt cannot
-// clear) whose head `HEAD` updated the confirmed head `OLD`. `OLD` was confirmed against an older base `OTHER`; the live base is
-// `BASE`. The comments, reviews, runs and rules are the shapes the human-review gate tests use.
 function gated({setting = true, live = [file({filename: '.github/clouseau.json'})], contents = {}, reviews = []} = {}) {
   const f = world({live, earlier: [file({filename: '.github/clouseau.json'})], mergeBase: OTHER, contents, reviews});
   const writes = [];
@@ -303,7 +285,6 @@ test('under confirmation "diff" the reassessment an earlier-head confirmation st
   assert.deepEqual(exact.writes.map(item => item.name), ['rerun']);
 });
 
-// The five branch-update cases, for the confirmation. `OLD` was confirmed; the live head `HEAD` is the branch after the update.
 test('under confirmation "diff" the five branch-update cases: merge and shifted hunks keep it; rebase, a new commit and an altered resolution void it', async () => {
   const confirmed = async options => {
     const f = world({comments: [comment(OLD)], ...options});

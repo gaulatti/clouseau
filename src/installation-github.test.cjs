@@ -1,7 +1,9 @@
 'use strict';
+// Filesystem/process scenarios are preserved in installation-github.int.spec.cjs.
 const {test} = require('node:test');
+
 const assert = require('node:assert/strict');
-const cp = require('node:child_process');
+
 const {cliApi, githubFromApi} = require('./installation-github.cjs');
 
 test('native gh adapter pins github.com and sends structured public enrollment through stdin', async () => {
@@ -20,16 +22,6 @@ test('native gh adapter pins github.com and sends structured public enrollment t
   assert.equal(options.encoding, 'utf8');
   await api('POST', 'repos/fixture-owner/project/commits/' + 'a'.repeat(40) + '/comments', null);
   assert.equal(calls[2][2].input, 'null', 'an explicit JSON null is distinct from no request body');
-});
-
-test('default API runner uses the existing authenticated gh command without shell evaluation', async t => {
-  t.mock.method(cp, 'execFileSync', (program, args, settings) => {
-    assert.equal(program, 'gh');
-    assert.deepEqual(args, ['api', '--hostname', 'github.com', '--method', 'GET', 'repos/fixture/project']);
-    assert.equal(settings.shell, undefined);
-    return '{"full_name":"fixture/project"}';
-  });
-  assert.deepEqual(await cliApi()('GET', 'repos/fixture/project'), {full_name: 'fixture/project'});
 });
 
 test('unsupported methods, hosts and endpoint families fail before invoking authentication', async () => {

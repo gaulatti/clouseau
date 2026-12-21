@@ -1,6 +1,17 @@
 'use strict';
 
-const {test} = require('node:test');
+const {test, beforeEach} = require('node:test');
+const memoryFs = require('../test/memory-fs.cjs');
+beforeEach(t => {memoryFs(t); t.mock.method(require('./acceptance-controller.cjs'), 'policyDigest', () => 'mock-policy');});
+require('./verification-attestation.cjs');
+require('./coverage-gate.cjs');
+require('./local-receipt.cjs');
+require('./acceptance.cjs');
+require('./config.cjs');
+require('./coverage-changed.cjs');
+require('./coverage-plan.cjs');
+require('./acceptance-controller.cjs');
+require('./policy.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -10,6 +21,9 @@ const gate = require('./coverage-gate.cjs');
 const receipts = require('./local-receipt.cjs');
 const {digest} = require('./acceptance.cjs');
 
+require('./coverage-changed.cjs');
+require('./coverage-plan.cjs');
+require('./acceptance-controller.cjs');
 const BASE = 'b'.repeat(40);
 const HEAD = 'a'.repeat(40);
 const recipe = {version: 2, base_branch: 'main', readme: 'README.md', repository_policy: 'AGENTS.md', verification: [['run', 'tests']],
@@ -20,8 +34,7 @@ function scratch(t) {
   return root;
 }
 // A private work root so refusal cases never create the real home state directory.
-const WORK = fs.mkdtempSync(path.join(os.tmpdir(), 'clouseau-attestation-work-'));
-process.on('exit', () => fs.rmSync(WORK, {recursive: true, force: true}));
+const WORK = '/virtual/attestation-work';
 const command = (extra = {}) => ({argv: ['run', 'tests'], exit_code: 0, ...extra});
 const technical = (extra = {}) => ({commands: [command()], verification_status: 'passed', local_config_digest: digest(recipe),
   coverage: {status: 'exact', passed: true, artifact_freshness: 'observed_current_run'}, ...extra});
