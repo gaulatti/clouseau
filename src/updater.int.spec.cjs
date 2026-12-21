@@ -1,4 +1,6 @@
 'use strict';
+// Integration spec: it runs real git repositories and the installed updater script in temporary directories, so it is named
+// by the integration convention and no CI workflow or script runs it.
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
