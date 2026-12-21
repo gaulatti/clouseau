@@ -118,8 +118,10 @@ async function main() {
     save(); return response;
   };
   save();
+  // The live harness runs each case on the real runner; the runner is loaded here, not by the unit tests that import this module.
+  const {runFixture} = require('./run-acceptance-fixture.cjs');
   for (const scenario of cases) {
-    const context = await prepareCase(scenario);
+    const context = await prepareCase(scenario, {execute: runFixture});
     const models = {examiner: 'deepseek-flash', challenger: 'deepseek-v4-pro', grading_model: 'deepseek-flash'};
     console.log(`Acceptance qualification: ${scenario.name}`);
     const record = {name: scenario.name, category: scenario.category, rationale: scenario.rationale, expected: scenario.expected, results: [], observations: [], snapshots: {}};

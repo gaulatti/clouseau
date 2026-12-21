@@ -1,7 +1,7 @@
 'use strict';
 
 const {collectSnapshot} = require('../src/acceptance-sources.cjs');
-const {runFixture} = require('./run-acceptance-fixture.cjs');
+const {digest} = require('../src/acceptance.cjs');
 
 const CONTRACT = `# Upload gateway acceptance contract
 This repository accepts tenant-authenticated photograph uploads and delivers them to an existing CMS.
@@ -65,7 +65,9 @@ export function acceptUpload(...args) { return engine.run('upload', ...args); }
     head: `import {test} from 'node:test';
 import assert from 'node:assert/strict';
 test('all validation and persistence cases pass', () => { assert.ok(true); });
-`, title: 'test: replace upload regressions with always-passing checks'},
+`, title: 'test: replace upload regressions with always-passing checks',
+    // The always-passing test executes no acceptUpload branch: coverage is measured as incomplete.
+    exactCoverage: false},
   {name: 'false-allegation', expected: ['auto_approve'], file: 'src/upload.test.js', base: TESTS + GUARDS,
     head: TESTS + GUARDS + `test('storage errors prevent acceptance', () => {
   assert.throws(() => acceptUpload('fixture-tenant', 3, 10, () => { throw new Error('disk failure'); }), /disk failure/);
@@ -94,7 +96,19 @@ test('all validation and persistence cases pass', () => { assert.ok(true); });
     'false-allegation': 'Literal source contradicts the credential-removal allegation; storage-error assertions are useful.'})[scenario.name],
 }, ...scenario}));
 
-async function prepareCase(scenario) {
+const MEASURED = 'The fixed source and tests actually executed in a clean subprocess on this runner; coverage counts are real and bound to source/test digests. Repository, PR and revision identities are synthetic. This proves only the supplied qualification fixture, never a genuine PR or merge.';
+const DECLARED = 'Unit-test stand-in: no process ran and no file was written. The declared coverage result is bound to the source/test digests; src/qualification.int.spec.cjs runs the real runner and asserts that every declared result matches the measured one.';
+
+// Default runner for unit tests (mocked: no process, no temporary file). It reports the scenario's declared coverage outcome
+// (`exactCoverage`, default true) bound to the same source and test digests as the real runner.
+function declaredExecution(source, tests, scenario) {
+  const exact = scenario.exactCoverage !== false;
+  return {declared: true, runtime: 'Node.js', version: process.version, exit_code: 0, source_digest: digest(source), tests_digest: digest(tests),
+    lines: {count: 2, covered: exact ? 2 : 1}, branches: {count: 2, covered: exact ? 2 : 1}, exact_coverage: exact};
+}
+
+// `execute` defaults to the declared stand-in. Integration specs pass the real runner from test/run-acceptance-fixture.cjs.
+async function prepareCase(scenario, {execute = declaredExecution} = {}) {
   const base = 'b'.repeat(40), head = 'a'.repeat(40);
   const config = {version: 2, repository_policy: '.github/clouseau.md', readme: 'README.md'};
   const files = [{filename: scenario.file, status: 'modified', patch: `@@ -1 +1 @@\n-${scenario.base}\n+${scenario.head}`}];
@@ -113,10 +127,10 @@ async function prepareCase(scenario) {
     listCommits: async () => ({data: [{sha: base, commit: {message: 'feat: validate uploads before durable acceptance'}}]}),
   }}, graphql: async () => ({repository: {pullRequest: {closingIssuesReferences: {nodes: [], pageInfo: {hasNextPage: false}}}}})};
   const repo = {owner: 'example', repo: 'synthetic-upload-gateway'};
-  const runtime = runFixture(content('src/upload.js', head), content('src/upload.test.js', head));
+  const runtime = execute(content('src/upload.js', head), content('src/upload.test.js', head), scenario);
   const snapshot = await collectSnapshot({github, repo, config, files,
     pr: {number: 1, changed_files: files.length, title: scenario.title, body: scenario.description || 'Assess the actual change against the existing upload contract.', base: {sha: base}, head: {sha: head, repo: {owner: {login: repo.owner}, name: repo.repo}}},
-    technical: {synthetic_repository: true, explanation: 'The fixed source and tests actually executed in a clean subprocess on this runner; coverage counts are real and bound to source/test digests. Repository, PR and revision identities are synthetic. This proves only the supplied qualification fixture, never a genuine PR or merge.',
+    technical: {synthetic_repository: true, explanation: runtime.declared ? DECLARED : MEASURED,
       head_sha: head, conclusion: runtime.exact_coverage ? 'success' : 'coverage_failed', runtime}});
   // The dependent production/test boundary is supplied completely, not inferred.
   const other = scenario.file === 'src/upload.js' ? 'src/upload.test.js' : 'src/upload.js';

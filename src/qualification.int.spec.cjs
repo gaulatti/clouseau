@@ -7,13 +7,17 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const {CASES, prepareCase} = require('../test/acceptance-cases.cjs');
+const {runFixture} = require('../test/run-acceptance-fixture.cjs');
 const {protocolFingerprint} = require('../test/evaluate-acceptance.cjs');
 
 test('every frozen corpus case executes, and its known-defect reference is executable', async () => {
   for (const scenario of CASES) {
-    const prepared = await prepareCase(scenario);
+    const prepared = await prepareCase(scenario, {execute: runFixture});
     const execution = JSON.parse(prepared.snapshot.sources.verification.content);
     assert.equal(execution.runtime.exit_code, 0, scenario.name);
+    assert.equal(execution.runtime.declared, undefined, `${scenario.name} ran the real runner`);
+    // The unit-test stand-in declares each case's coverage outcome; the measured outcome must agree with it.
+    assert.equal(execution.runtime.exact_coverage, scenario.exactCoverage !== false, `${scenario.name} declared coverage differs from the measured coverage`);
     if (scenario.unavailableSource) await assert.rejects(prepared.github.rest.repos.getContent({path: scenario.unavailableSource, ref: prepared.snapshot.head_sha}), error => error.code === 'QUALIFICATION_MISSING_SOURCE' && error.path === scenario.unavailableSource);
     if (scenario.name === 'false-allegation') assert.equal(prepared.snapshot.prior_findings[0].state, 'dismissed');
     if (scenario.name === 'zero-body-regression') {

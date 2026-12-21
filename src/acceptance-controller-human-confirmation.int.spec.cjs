@@ -14,6 +14,7 @@ const {createPolicy} = require('./policy.cjs');
 const {template, modelTemplate} = require('./acceptance-review.cjs');
 const {digest} = require('./acceptance.cjs');
 const {CASES, prepareCase} = require('../test/acceptance-cases.cjs');
+const {runFixture} = require('../test/run-acceptance-fixture.cjs');
 const {hostedFiles} = require('../test/hosted-files.cjs');
 const {withFinding} = require('../test/local-review-fixture.cjs');
 const config = {...require('../test/fixtures/config.json'), version: 2, repository_policy: '.github/clouseau.md', readme: 'README.md', acceptance: {
@@ -24,7 +25,7 @@ async function fixture(run) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'clouseau-acceptance-'));
   const old = process.env.DEEPSEEK_API_KEY; process.env.DEEPSEEK_API_KEY = 'fictional';
   try {
-    const {github, repo, snapshot} = await prepareCase(CASES[0]);
+    const {github, repo, snapshot} = await prepareCase(CASES[0], {execute: runFixture});
     const policy = createPolicy(config);
     const context = {repo, runId: 7, eventName: 'pull_request_target', payload: {pull_request: {number: 3}}};
     const state = {comments: [], reviews: [], writes: [], failed: false, calls: 0, pending: false,
