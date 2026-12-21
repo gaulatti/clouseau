@@ -64,7 +64,7 @@ it to the pull request's ledger:
   the local history the next receipt signs includes its findings and is not the ledger;
 - **a second machine or a cleared state directory**: there is no local history, so the receipt signs an empty one.
 
-With the key each of these reviews against the ledger and is accepted (`src/acceptance-controller-ledger-matrix.test.cjs`,
+With the key each of these reviews against the ledger and is accepted (`src/acceptance-controller-ledger-matrix.int.spec.cjs`,
 rows 9, 11 and 13, with and without the key; row 14, a history built before the key, is judged exactly as before). Otherwise
 the exit is to remove the local-review marker from the pull request body so the CI reviewer reviews the change (under the
 protected `hosted_review: "manual"`, a maintainer comments `/hosted-review <head>`), or a maintainer. A review of the same

@@ -7,7 +7,7 @@ Swift-specific adapter and no instrumenter owned by Clouseau: the producer is th
 ## Producer recipe
 
 SwiftPM, macOS (Xcode toolchain). The commands are qualified against Apple Swift 6.4 / LLVM 21 by
-`src/coverage-swift.test.cjs`, which runs them on `test/fixtures/swift/pkg` when the toolchain is installed.
+`src/coverage-swift.int.spec.cjs`, which runs them on `test/fixtures/swift/pkg` when the toolchain is installed.
 
 ```sh
 swift test --enable-code-coverage

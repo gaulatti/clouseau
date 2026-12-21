@@ -76,19 +76,29 @@ Compact successful reporting does not change the tests executed or any gate.
 
 CI runs only unit tests. A unit test file is `*.test.cjs` and mocks every
 dependency it uses (database, cache, HTTP and API clients, queues, and network
-or filesystem services, with clocks where relevant); a unit test may write a
-temporary directory it removes afterwards. The workflow and
-`scripts/verify-coverage` select `src/*.test.cjs` only.
+or filesystem services, with clocks where relevant). Creating or reading a
+real temporary directory makes a test an integration test even if it cleans up
+afterwards. The coverage and archive scripts and the action's approval-policy
+test operation select `src/*.test.cjs` only.
 
-Tests that touch a real database, cache, HTTP or queue client, or that read
+Tests that touch a real filesystem, database, cache, HTTP or queue client, or that read
 committed native coverage output or run a real coverage tool, are integration
 tests. They are named by convention `*.int.spec.cjs` (the fleet CI/CD standard
 also lists `*.db.spec.*`, `*.http.spec.*`, `*.tenancy.spec.*` and
 `test/integration/`). No workflow invokes them. Their code stays in the
 repository so a maintainer can run them with `node --test <file>`. For example,
 `src/coverage-gate.int.spec.cjs` reads the committed coverage.py and Go profiles
-under `test/fixtures`; `src/coverage-gate.test.cjs` covers the same gate
-branches with inline data.
+under `test/fixtures`; `src/coverage-gate.fs.int.spec.cjs` constructs inline
+reports in real temporary directories and is also an integration test.
+
+This follows Leonardo's document `leonardo:docs/ci-cd-standard.md`. Filesystem
+access through shared fixtures or review entry points counts too. Reclassified
+specs retain their test bodies and assertions. In-memory filesystem unit tests
+remain in the unit gate; the 100% production coverage threshold is unchanged.
+Run the repository-selection regression separately with
+`node --test test/unit-filesystem-boundary.int.spec.cjs`; it checks the named
+filesystem specs, all three unit selectors, and the remaining direct filesystem
+imports. It is not invoked by a workflow.
 
 ## Hosted retention and cleanup
 

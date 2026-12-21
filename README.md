@@ -377,7 +377,7 @@ bake windows, and ticket closure remain separate delivery work.
 node --test src/*.test.cjs
 ```
 
-This unit-test command intentionally excludes the Go toolchain integration test.
+This unit-test command excludes filesystem-backed and other integration specs.
 Run that test explicitly with `node --test src/coverage-gate.int.spec.cjs` when
 validating generated Go coverage profiles.
 

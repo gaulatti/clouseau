@@ -6,7 +6,7 @@ Every refusal or hold that Clouseau shows on a pull request, in a check summary 
 2. one sentence that says what is wrong, with the concrete values that are safe to show: a short commit id, the engine revision, the base that moved, the rule that held, or a file of the pull request itself;
 3. **numbered next steps** the customer can run, with exact commands where one exists.
 
-A notice never contains a secret, the contents of a receipt, or a provider's response. A cause class is a key of a closed table in the source (`src/receipt-rejection.cjs`, `src/incomplete.cjs`, `src/gate-notice.cjs`, `src/merge-protection.cjs`, `src/branch-update.cjs`, `src/branch-conflict.cjs`); text from a run is never promoted to a class. `src/notice-causes.test.cjs` fails when a class is added without a sentence, a numbered step and a row on this page.
+A notice never contains a secret, the contents of a receipt, or a provider's response. A cause class is a key of a closed table in the source (`src/receipt-rejection.cjs`, `src/incomplete.cjs`, `src/gate-notice.cjs`, `src/merge-protection.cjs`, `src/branch-update.cjs`, `src/branch-conflict.cjs`); text from a run is never promoted to a class. `src/notice-causes.int.spec.cjs` fails when a class is added without a sentence, a numbered step and a row on this page.
 
 Commands in steps use `clouseau`, the global launcher of the shared agent installation (`bash scripts/install-agent`), and the GitHub CLI `gh`. `BASE_BRANCH`, `PR_NUMBER`, `REQUIREMENT_FILE` and `RECEIPT_FILE` are placeholders for values only you know.
 
@@ -204,7 +204,7 @@ Two causes are detected and stated before the list, only when the missing paths 
 
 ## Notices that already name their own cause
 
-These four are fixed sentences that state their condition, and each is outside the cause tables for the reason given. `src/notice-causes.test.cjs` proves each sentence.
+These four are fixed sentences that state their condition, and each is outside the cause tables for the reason given. `src/notice-causes.int.spec.cjs` proves each sentence.
 
 | Notice | Why it needs no cause class |
 | --- | --- |
