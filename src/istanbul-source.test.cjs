@@ -100,24 +100,3 @@ test('the opt-in path keeps compiler erasure and parses decorators as data, neve
   assert.equal(process.exitCode ?? 0, 0);
   assert.deepEqual(counterSites('const View = () => <div/>;', '.tsx', {decorators: true}), {statements: true, branches: false});
 });
-
-test('CLI parses stdin as data and fails closed without echoing source on syntax errors', () => {
-  const script = path.join(__dirname, 'istanbul-source.cjs');
-  const inspect = input => cp.spawnSync(process.execPath, [script, '.js'], {input, encoding: 'utf8'});
-  const value = inspect('process.exit(99);');
-  assert.equal(value.status, 0);
-  assert.deepEqual(JSON.parse(value.stdout), {statements: true, branches: false});
-  const invalid = inspect('const = "do-not-echo-source";');
-  assert.equal(invalid.status, 1);
-  assert.equal(invalid.stdout, '');
-  assert.equal(invalid.stderr, 'Cannot inspect native Istanbul counter sites\n');
-});
-
-test('the declared parser bundle retains its verified upstream identity', () => {
-  const root = path.join(__dirname, '../vendor/babel-parser');
-  const provenance = JSON.parse(fs.readFileSync(path.join(root, 'provenance.json')));
-  assert.equal(crypto.createHash('sha256').update(fs.readFileSync(path.join(root, 'index.cjs')))
-    .digest('hex'), provenance.sha256);
-  assert.equal(provenance.version, '7.29.0');
-  assert.match(fs.readFileSync(path.join(root, 'LICENSE'), 'utf8'), /Permission is hereby granted/);
-});

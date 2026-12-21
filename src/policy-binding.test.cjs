@@ -135,15 +135,6 @@ test('under confirmation "diff" an earlier confirmation never carries across a b
   assert.equal(await unknown.policy.maintainerConfirmed(unknown.github, repo, unknown.pr), false, 'no merge base, no match');
 });
 
-test('the confirmation setting is valid only as "diff" and only together with binding "diff"', async () => {
-  const {validateTrust} = require('./local-receipt.cjs');
-  const {fixture} = require('../test/local-review-fixture.cjs');
-  const f = await fixture();
-  assert.doesNotThrow(() => validateTrust({...f.trust, binding: 'diff', confirmation: 'diff'}));
-  assert.throws(() => validateTrust({...f.trust, confirmation: 'diff'}), /confirmation must be "diff" when set, and only together with binding "diff"/);
-  for (const value of ['head', '', null, true]) assert.throws(() => validateTrust({...f.trust, binding: 'diff', confirmation: value}), /confirmation must be/);
-});
-
 test('a version 2 configuration lets a confirmation follow the diff only with confirmation and binding both "diff"', () => {
   const {confirmationFollowsDiff} = require('./policy.cjs');
   assert.equal(confirmationFollowsDiff({binding: 'diff', confirmation: 'diff'}), true);
@@ -186,22 +177,6 @@ test('under confirmation "diff" a failed comparison is not cached, so a retry co
   };
   assert.equal(await f.policy.commentConfirms(f.github, repo, f.pr, `/approve-intent ${OLD}`), true);
   assert.ok(f.calls.length > failed, 'the retry compared again instead of replaying the failure');
-});
-
-test('a version 2 configuration wires local_review.confirmation into the policy end to end', async () => {
-  const {fixture} = require('../test/local-review-fixture.cjs');
-  const trust = (await fixture()).trust;
-  const v2 = localReview => createPolicy({...config, version: 2, repository_policy: '.github/clouseau.md', readme: 'README.md',
-    acceptance: {examiner: 'deepseek-flash', challenger: 'deepseek-v4-pro', grader: 'routed', grading_model: 'deepseek-flash', repair_attempts: 2},
-    local_review: {...trust, ...localReview}});
-  const decide = async policy => {
-    const f = world();
-    return policy.commentConfirms(f.github, repo, f.pr, `/approve-intent ${OLD}`, {exact: true});
-  };
-  assert.equal(await decide(v2({binding: 'diff', confirmation: 'diff'})), true, 'both set: the confirmation follows the diff');
-  assert.equal(await decide(v2({binding: 'diff'})), false, 'binding alone: the exact head only');
-  assert.equal(await decide(v2({})), false, 'neither: the exact head only');
-  assert.throws(() => v2({confirmation: 'diff'}), /only together with binding "diff"/);
 });
 
 // The gate and the reassessment it starts, driven end to end for a protected-control change (the hold a local receipt cannot

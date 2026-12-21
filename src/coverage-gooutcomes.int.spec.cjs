@@ -12,6 +12,10 @@ const declared = require('./coverage-declared.cjs');
 // The reports are real tools/goinstr output (Go 1.27.3) for test/fixtures/go-outcomes/app: `full` is the whole
 // suite on the host and a windows build, `partial` runs three tests, `host-only` omits the windows build.
 const FIXTURES = path.join(__dirname, '..', 'test', 'fixtures', 'go-outcomes');
+const measure = (report, directory, detail) => gate.counters(report, directory, 'gooutcomes', directory, detail);
+const rejects = (report, expected, directory) => assert.throws(() => measure(report, directory), expected);
+const entry = (report, file) => report.files.find(item => item.path === file);
+
 const load = name => JSON.parse(fs.readFileSync(path.join(FIXTURES, `${name}.json`), 'utf8'));
 const withTree = run => {
   const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'clouseau-gooutcomes-')));
@@ -20,11 +24,7 @@ const withTree = run => {
     return run(directory);
   } finally {fs.rmSync(directory, {recursive: true, force: true});}
 };
-const measure = (report, directory, detail) => gate.counters(report, directory, 'gooutcomes', directory, detail);
-const rejects = (report, expected, directory) => assert.throws(() => measure(report, directory), expected);
 const edit = (change, name = 'full') => {const report = load(name); change(report); return report;};
-const entry = (report, file) => report.files.find(item => item.path === file);
-
 test('outcome counts are measured: unloaded and unreached units stay unhit and a recovered panic is not inferred', () => withTree(directory => {
   assert.deepEqual(measure(load('full'), directory), {lines: [54, 48], branches: [46, 44]});
   assert.deepEqual(measure(load('partial'), directory), {lines: [54, 7], branches: [46, 2]});

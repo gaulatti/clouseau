@@ -12,13 +12,6 @@ const {executeVerification} = require('./local-cli.cjs');
 
 const lcov = hit => `TN:\nSF:src/a.js\nDA:1,1\nDA:2,${hit}\nBRDA:1,0,0,1\nLF:2\nLH:${hit ? 2 : 1}\nBRF:1\nBRH:1\nend_of_record\n`;
 
-function checkout(t) {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'clouseau-log-'));
-  t.after(() => fs.rmSync(directory, {recursive: true, force: true}));
-  fs.mkdirSync(path.join(directory, 'src'));
-  fs.writeFileSync(path.join(directory, 'src/a.js'), 'a;\nb;\n');
-  return directory;
-}
 const config = verification => ({version: 1, verification,
   coverage: {format: 'lcov', report: 'lcov.info', source_directory: 'src'}});
 const write = hit => [process.execPath, '-e', `require('fs').writeFileSync('lcov.info', ${JSON.stringify(lcov(hit))})`];
@@ -29,43 +22,6 @@ function runner() {
   fake.exit = code => fake.exits.push(code);
   return fake;
 }
-
-function logged(t, commands) {
-  const lines = []; const fake = runner();
-  let clock = 0;
-  const log = createLog({write: line => lines.push(line), runner: fake, now: () => (clock += 1500)});
-  const result = executeVerification({directory: checkout(t), config: config(commands), log});
-  return {lines, fake, result};
-}
-
-test('a failing command is the last line, with its index, argv and exit status', t => {
-  const fail = [process.execPath, '-e', 'process.exit(3)'];
-  const {lines, fake, result} = logged(t, [write(1), fail]);
-  assert.equal(lines.length, 4);
-  assert.match(lines[1], /^clouseau: command 1 .*: exit status 0 after 1\.5s$/);
-  assert.equal(lines[2], `clouseau: command 2 ${JSON.stringify(fail)} started`);
-  fake.emit('exit', 1);
-  assert.equal(lines.at(-1), `clouseau: failed: command 2 ${JSON.stringify(fail)}: exit status 3`);
-  assert.equal(result.reason, lines.at(-1).slice('clouseau: failed: '.length));
-  assert.equal(Object.keys(result).includes('reason'), false);
-  assert.equal(fake.listenerCount('SIGTERM') + fake.listenerCount('SIGINT'), 0);
-});
-
-test('a passing run prints a status line per command and no failure', t => {
-  const {lines, fake, result} = logged(t, [write(1)]);
-  assert.equal(result.reason, null);
-  assert.equal(lines.length, 2);
-  assert.equal(fake.listenerCount('exit'), 0);
-});
-
-test('a coverage-only failure names the coverage part, and only when the step fails', t => {
-  const {lines, fake} = logged(t, [write(0)]);
-  fake.emit('exit', 0);
-  assert.equal(lines.length, 2);
-  const second = logged(t, [write(0)]);
-  second.fake.emit('exit', 1);
-  assert.equal(second.lines.at(-1), 'clouseau: failed: coverage below threshold: lcov.info');
-});
 
 test('the reason covers every way a verification does not pass', () => {
   const parts = [{report: 'a'}];
@@ -91,21 +47,6 @@ test('a signalled command ends the step with the interruption reason; a timeout 
   log.end(['slow'], {status: null, signal: 'SIGTERM'});
   assert.deepEqual(fake.exits, [143]);
   assert.equal(lines.at(-1), 'clouseau: failed: verification interrupted by a signal (SIGTERM) during command 2 ["slow"]');
-});
-
-test('SIGTERM to a running step prints the interruption reason', async t => {
-  const directory = checkout(t);
-  const script = `const {executeVerification} = require(${JSON.stringify(path.join(__dirname, 'local-cli.cjs'))});
-    executeVerification({directory: ${JSON.stringify(directory)}, config: ${JSON.stringify(config([[process.execPath, '-e', 'process.stdout.write("x"); setTimeout(() => {}, 30000)']]))}});`;
-  const child = cp.spawn(process.execPath, ['-e', script], {detached: true, env: {...process.env, GITHUB_ACTIONS: 'true'}});
-  let stderr = '';
-  child.stderr.setEncoding('utf8').on('data', text => {
-    stderr += text;
-    if (/command 1 .* started/.test(stderr) && !stderr.includes('failed')) setTimeout(() => {try {process.kill(-child.pid, 'SIGTERM');} catch {}}, 500);
-  });
-  const [code] = await once(child, 'close');
-  assert.equal(code, 143);
-  assert.match(stderr, /clouseau: failed: verification interrupted by a signal \(SIGTERM\) during command 1 /);
 });
 
 test('only a real run inside GitHub Actions is narrated', () => {

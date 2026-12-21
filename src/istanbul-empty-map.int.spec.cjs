@@ -9,6 +9,8 @@ const gate = require('./coverage-gate.cjs');
 const FIXTURE = require('../test/fixtures/istanbul-statement-free.json');
 const ERASURE = require('../test/fixtures/istanbul-erased-typescript.json');
 
+const erase = entry => {entry.statementMap = {}; entry.s = {}; entry.branchMap = {}; entry.b = {};};
+
 function withRoot(run) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'istanbul-empty-'));
   try {
@@ -29,8 +31,6 @@ function verify(root, base, item, mutate) {
   const planned = gate.checkPlan([{format: 'istanbul', report: 'application/coverage.json', source_directory: 'application'}], base);
   return {direct, planned};
 }
-const erase = entry => {entry.statementMap = {}; entry.s = {}; entry.branchMap = {}; entry.b = {};};
-
 test('real native statement-free sources pass both entry points', () => withRoot((root, base) => {
   for (const item of FIXTURE.cases) {
     const {direct, planned} = verify(root, base, item);

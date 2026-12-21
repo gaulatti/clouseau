@@ -16,6 +16,13 @@ const declared = require('./coverage-declared.cjs');
 
 // Deliberately schema-derived, not native Coverlet output; see the fixture README.
 const FIXTURES = path.join(__dirname, '..', 'test/fixtures/cobertura');
+const measure = (text, directory, detail, options) => gate.counters(text, 'src', 'cobertura', directory, detail, options);
+const reject = (text, expected, directory) => assert.throws(() => measure(text, directory), expected);
+const full = {lines: [4, 4], branches: [2, 2]};
+const recipe = coverage => ({version: 2, base_branch: 'main', readme: 'README.md', repository_policy: 'AGENTS.md',
+  verification: [['node', '--version']], coverage});
+const part = {format: 'cobertura', report: 'full.xml', source_directory: 'src'};
+
 const load = (name = 'full') => fs.readFileSync(path.join(FIXTURES, name + '.xml'), 'utf8');
 function tree(run) {
   const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'clouseau-cobertura-')));
@@ -24,13 +31,6 @@ function tree(run) {
     return run(directory);
   } finally {fs.rmSync(directory, {recursive: true, force: true});}
 }
-const measure = (text, directory, detail, options) => gate.counters(text, 'src', 'cobertura', directory, detail, options);
-const reject = (text, expected, directory) => assert.throws(() => measure(text, directory), expected);
-const full = {lines: [4, 4], branches: [2, 2]};
-const recipe = coverage => ({version: 2, base_branch: 'main', readme: 'README.md', repository_policy: 'AGENTS.md',
-  verification: [['node', '--version']], coverage});
-const part = {format: 'cobertura', report: 'full.xml', source_directory: 'src'};
-
 test('schema-derived full and partial reports measure distinct class lines and branch outcomes', () => tree(directory => {
   assert.deepEqual(measure(load(), directory), full);
   assert.deepEqual(adapter.counters(load(), 'src', directory), full);

@@ -1,203 +1,182 @@
 'use strict';
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
-const {execFileSync} = require('node:child_process');
-const {snapshot, verifyDeployment, publishWiki} = require('./wiki-git.cjs');
-const {planWiki} = require('./wiki.cjs');
+const cp = require('node:child_process');
+const temporaryDirectories = require('./temp-dirs.cjs');
+const wiki = require('./wiki.cjs');
+
+const revision = 'a'.repeat(40), base = 'b'.repeat(40);
 const config = {version: 1, source_paths: ['README.md', 'src/', '.env.example'], deployment_workflow: 'deploy.yml', deployment_job: 'deploy', wiki_branch: 'master'};
-const g = (dir, args, input) => execFileSync('git', ['-C', dir, ...args], {input, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe']}).trim();
-function write(dir, name, content) {fs.mkdirSync(path.dirname(path.join(dir, name)), {recursive: true}); fs.writeFileSync(path.join(dir, name), content);}
-function commit(dir, files) {
-  for (const [name, content] of Object.entries(files)) write(dir, name, content);
-  g(dir, ['add', '--all']); g(dir, ['commit', '-m', 'fixture']); return g(dir, ['rev-parse', 'HEAD']);
-}
-function fixture() {
-  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'wiki-contract-'));
-  const sourceDirectory = path.join(temp, 'source'), wikiDirectory = path.join(temp, 'wiki'), remote = path.join(temp, 'remote.git');
-  fs.mkdirSync(sourceDirectory);
-  g(sourceDirectory, ['init', '-b', 'main']);
-  g(sourceDirectory, ['config', 'user.name', 'Fixture']); g(sourceDirectory, ['config', 'user.email', 'fixture@example.invalid']);
-  const revision = commit(sourceDirectory, {'README.md': '# Upload\n', 'src/app.rs': 'fn accept() {}\n', '.env.example': 'PORT=8080\n', 'unselected.txt': 'not evidence'});
-  fs.mkdirSync(remote); g(remote, ['init', '--bare', '-b', 'master']);
-  g(temp, ['clone', remote, wikiDirectory]);
-  g(wikiDirectory, ['config', 'user.name', 'Fixture']); g(wikiDirectory, ['config', 'user.email', 'fixture@example.invalid']);
-  commit(wikiDirectory, {'Home.md': '[Guide](Guide)\n', 'Guide.md': 'Original guide.\n', 'AGENTS.md': 'Fictional instructions excluded from model context.\n'});
-  g(wikiDirectory, ['push', 'origin', 'master']);
+const identity = {repository: 'example/upload', source_sha: revision, wiki_base_sha: base, deployment_run_id: 12};
+
+// Git, GitHub, temporary directories and wiki planning are all mocked. Actual repository,
+// publication and symlink checks are preserved in wiki-git.int.spec.cjs.
+function fixture(t) {
+  const calls = [], disposed = [], created = [], validated = [], planned = [];
+  const state = {
+    source: {'README.md': '# Upload\n', 'src/app.rs': 'fn accept() {}\n', '.env.example': 'PORT=8080\n', 'unselected.txt': 'ignored'},
+    pages: {'Home.md': '[Guide](Guide)\n', 'Guide.md': 'Original guide.\n', 'AGENTS.md': 'excluded'},
+    head: revision, status: '', fetched: base, fail: null,
+    run: {head_sha: revision, head_branch: 'main', path: '.github/workflows/deploy.yml'},
+    jobs: [{name: 'deploy', status: 'completed', conclusion: 'success'}]
+  };
+  t.mock.method(cp, 'execFileSync', (program, argv, options) => {
+    assert.equal(program, 'git');
+    assert.equal(argv[0], '-C');
+    assert.equal(options.encoding, 'utf8');
+    assert.deepEqual(options.stdio, ['pipe', 'pipe', 'pipe']);
+    const [directory, command, ...args] = argv.slice(1);
+    calls.push({directory, command, args, ...options});
+    if (command === state.fail) throw new Error('mock git failure');
+    const files = directory === '/source' ? state.source : state.pages;
+    if (command === 'rev-parse') return args[0] === 'FETCH_HEAD' ? state.fetched : directory === '/source' ? state.head : base;
+    if (command === 'status') return state.status;
+    if (command === 'ls-tree') return Object.keys(files).join('\0') + '\0';
+    if (command === 'show') return files[args[0].slice(args[0].indexOf(':') + 1)];
+    if (command === 'hash-object') return 'blob\n';
+    if (command === 'write-tree') return 'tree\n';
+    if (command === 'commit-tree') return 'commit\n';
+    assert.ok(['fetch', 'read-tree', 'update-index', 'push'].includes(command), command);
+    return '';
+  });
+  t.mock.method(temporaryDirectories, 'create', prefix => {created.push(prefix); return '/mock/index';});
+  t.mock.method(temporaryDirectories, 'dispose', directory => disposed.push(directory));
+  t.mock.method(wiki, 'validateConfig', value => {assert.equal(value, config);});
+  t.mock.method(wiki, 'validateBundle', (bundle, id, pages) => {validated.push({bundle, identity: id, pages}); return bundle;});
+  t.mock.method(wiki, 'planWiki', async options => {planned.push(options); return {planned: true};});
+  const file = require.resolve('./wiki-git.cjs'), saved = require.cache[file];
+  delete require.cache[file];
+  const subject = require(file);
+  t.after(() => {if (saved) require.cache[file] = saved; else delete require.cache[file];});
   const context = {repo: {owner: 'example', repo: 'upload'}, sha: revision, runId: 12};
-  const state = {run: {head_sha: revision, head_branch: 'main', path: '.github/workflows/deploy.yml'}, jobs: [{name: 'deploy', status: 'completed', conclusion: 'success'}]};
-  const github = {rest: {actions: {getWorkflowRun: async args => {assert.equal(args.run_id, 12); return {data: state.run};}, listJobsForWorkflowRun: () => {}}},
-    paginate: async (_, args) => {assert.equal(args.filter, 'latest'); return state.jobs;}};
-  const options = {sourceDirectory, wikiDirectory, config, repository: 'example/upload', revision, runId: 12};
-  const read = () => snapshot(options);
-  const publish = bundle => publishWiki({github, context, config, sourceDirectory, wikiDirectory, bundle});
-  return {temp, sourceDirectory, wikiDirectory, remote, context, state, github, options, read, publish,
-    close() {fs.rmSync(temp, {recursive: true, force: true});}};
+  const apiCalls = [];
+  const listJobsForWorkflowRun = () => assert.fail('pagination must use the API mock');
+  const github = {rest: {actions: {
+    getWorkflowRun: async args => {apiCalls.push(args); return {data: state.run};}, listJobsForWorkflowRun
+  }}, paginate: async (method, args) => {
+    assert.equal(method, listJobsForWorkflowRun);
+    assert.deepEqual(args, {...context.repo, run_id: 12, filter: 'latest', per_page: 100});
+    return state.jobs;
+  }};
+  const options = {sourceDirectory: '/source', wikiDirectory: '/wiki', config, repository: 'example/upload', revision, runId: 12};
+  const input = {github, context, config, sourceDirectory: '/source', wikiDirectory: '/wiki'};
+  const bundle = {version: 1, ...identity, updates: []};
+  return {subject, state, calls, disposed, created, validated, planned, apiCalls, options, input, bundle};
 }
-const facts = (pages, source) => ({pages: Object.fromEntries(pages.map(page => [page.path, {source_id: `${Object.keys(source)[0]}:L1`, findings: '', supported: true}]))});
-const empty = s => ({version: 1, ...s.identity, updates: []});
 
-test('committed snapshots select explicit source paths and exclude wiki agent instructions', () => {
-  const f = fixture();
-  try {
-    const s = f.read();
-    assert.deepEqual(Object.keys(s.source).sort(), ['.env.example', 'README.md', 'src/app.rs']);
-    assert.equal(s.source['README.md'], '# Upload\n');
-    assert.equal(s.wiki['AGENTS.md'], undefined);
-    assert.equal(s.previous, null);
-    assert.throws(() => snapshot({...f.options, revision: 'a'.repeat(40)}), /deployment revision/);
-    write(f.wikiDirectory, 'untracked.md', 'human edit');
-    assert.throws(() => f.read(), /not clean/);
-  } finally {f.close();}
+test('snapshot selects exact and prefix paths and excludes sensitive wiki instructions and non-Markdown', t => {
+  const f = fixture(t);
+  Object.assign(f.state.pages, {'image.png': 'binary', '.env.md': 'secret', '.env.example': 'example', '.git/secret.md': 'secret'});
+  const result = f.subject.snapshot(f.options);
+  assert.deepEqual(result, {identity, source: {'README.md': '# Upload\n', 'src/app.rs': 'fn accept() {}\n', '.env.example': 'PORT=8080\n'},
+    wiki: {'Home.md': '[Guide](Guide)\n', 'Guide.md': 'Original guide.\n'}, previous: null});
+  assert.equal(f.calls.find(call => call.command === 'show').env, process.env);
 });
 
-test('source collection fails closed on absent, oversized, sensitive or binary input', () => {
-  const f = fixture();
-  try {
-    assert.throws(() => snapshot({...f.options, config: {...config, source_paths: ['missing/']}}), /snapshot size/);
-    for (const name of ['.env', 'AGENTS.md']) {
-      f.options.revision = commit(f.sourceDirectory, {[name]: 'fictional private fixture'});
-      assert.throws(() => snapshot({...f.options, config: {...config, source_paths: [name]}}), /sensitive/);
-    }
-    f.options.revision = commit(f.sourceDirectory, {'src/binary': Buffer.from([0, 1, 2])});
-    assert.throws(() => f.read(), /must be text/);
-    const files = Object.fromEntries(Array.from({length: 301}, (_, i) => [`many/${i}`, 'x']));
-    f.options.revision = commit(f.sourceDirectory, files);
-    assert.throws(() => snapshot({...f.options, config: {...config, source_paths: ['many/']}}), /snapshot size/);
-    // The ceiling keeps git from finding a repository that encloses the system temporary directory.
-    const ceiling = process.env.GIT_CEILING_DIRECTORIES;
-    try {
-      process.env.GIT_CEILING_DIRECTORIES = path.dirname(fs.realpathSync(f.temp));
-      assert.throws(() => snapshot({...f.options, wikiDirectory: f.temp}), /Git operation failed/);
-    } finally {if (ceiling === undefined) delete process.env.GIT_CEILING_DIRECTORIES; else process.env.GIT_CEILING_DIRECTORIES = ceiling;}
-  } finally {f.close();}
+test('snapshot fails closed on wrong revision, dirty wiki, empty/oversized, sensitive or binary source and failed Git', t => {
+  const f = fixture(t), read = () => f.subject.snapshot(f.options);
+  f.state.head = base; assert.throws(read, /deployment revision/); f.state.head = revision;
+  f.state.status = ' M Guide.md'; assert.throws(read, /not clean/); f.state.status = '';
+  f.state.source = {}; assert.throws(read, /snapshot size/);
+  f.state.source = Object.fromEntries(Array.from({length: 301}, (_, i) => [`src/${i}`, 'x']));
+  assert.throws(read, /snapshot size/);
+  for (const name of ['src/.git/config', 'src/.agents/rules', 'src/AGENTS.md', 'src/.env', 'src/.env.local']) {
+    f.state.source = {[name]: 'private'}; assert.throws(read, /sensitive/);
+  }
+  f.state.source = {'src/binary': 'a\0b'}; assert.throws(read, /must be text/);
+  f.state.fail = 'rev-parse'; assert.throws(read, /Wiki Git operation failed: rev-parse/);
 });
 
-test('wiki snapshot validates layout and existing deployment receipts', () => {
-  const f = fixture();
-  try {
-    commit(f.wikiDirectory, {'folder/Nested.md': 'nested'});
-    assert.throws(() => f.read(), /flat Markdown/);
-    fs.rmSync(path.join(f.wikiDirectory, 'folder'), {recursive: true}); g(f.wikiDirectory, ['add', '--all']); g(f.wikiDirectory, ['commit', '-m', 'remove fixture']);
-    for (const value of [{version: 2}, {version: 1, source_sha: 'bad'}, {version: 1, source_sha: f.context.sha, repository: 'wrong/repo'},
-      {version: 1, source_sha: f.context.sha, repository: 'example/upload', deployment_run_id: 0}]) {
-      commit(f.wikiDirectory, {'.clouseau-deployment.json': JSON.stringify(value)});
-      assert.throws(() => f.read(), /receipt/);
-    }
-    commit(f.wikiDirectory, {'.clouseau-deployment.json': 'not JSON'});
-    assert.throws(() => f.read());
-    commit(f.wikiDirectory, {'.clouseau-deployment.json': JSON.stringify({version: 1, source_sha: f.context.sha, repository: 'example/upload', deployment_run_id: 12})});
-    assert.equal(f.read().previous.source_sha, f.context.sha);
-  } finally {f.close();}
+test('snapshot rejects nested wiki pages and invalid receipts and accepts valid previous deployment', t => {
+  const f = fixture(t), read = () => f.subject.snapshot(f.options);
+  f.state.pages['folder/Nested.md'] = 'nested'; assert.throws(read, /flat Markdown/); delete f.state.pages['folder/Nested.md'];
+  for (const value of [{version: 2}, {version: 1, source_sha: 'bad'},
+    {version: 1, source_sha: revision, repository: 'wrong/repo'},
+    {version: 1, source_sha: revision, repository: 'example/upload', deployment_run_id: 1.5},
+    {version: 1, source_sha: revision, repository: 'example/upload', deployment_run_id: 0}]) {
+    f.state.pages['.clouseau-deployment.json'] = JSON.stringify(value); assert.throws(read, /receipt/);
+  }
+  f.state.pages['.clouseau-deployment.json'] = 'not JSON'; assert.throws(read, SyntaxError);
+  const receipt = {version: 1, repository: 'example/upload', source_sha: revision, deployment_run_id: 12};
+  f.state.pages['.clouseau-deployment.json'] = JSON.stringify(receipt);
+  assert.deepEqual(read().previous, receipt);
 });
 
-test('only the exact successful main deployment job permits wiki publication', async () => {
-  const f = fixture();
-  try {
-    const check = () => verifyDeployment({github: f.github, context: f.context, config});
-    await check();
-    for (const change of [{head_sha: 'a'.repeat(40)}, {head_branch: 'feature'}, {path: '.github/workflows/other.yml'}]) {
-      const original = {...f.state.run}; Object.assign(f.state.run, change);
-      await assert.rejects(check(), /expected main/); f.state.run = original;
-    }
-    for (const jobs of [[], [f.state.jobs[0], f.state.jobs[0]], [{name: 'deploy', status: 'in_progress', conclusion: null}],
-      [{name: 'deploy', status: 'completed', conclusion: 'failure'}]]) {
-      const original = f.state.jobs; f.state.jobs = jobs;
-      await assert.rejects(check(), /successful deployment/); f.state.jobs = original;
-    }
-  } finally {f.close();}
+test('only the exact successful main workflow and single completed deployment job permit publication', async t => {
+  const f = fixture(t), check = () => f.subject.verifyDeployment(f.input);
+  await check();
+  assert.deepEqual(f.apiCalls, [{owner: 'example', repo: 'upload', run_id: 12}]);
+  for (const change of [{head_sha: base}, {head_branch: 'feature'}, {path: '.github/workflows/other.yml'}]) {
+    const original = f.state.run; f.state.run = {...original, ...change};
+    await assert.rejects(check(), /expected main/); f.state.run = original;
+  }
+  const job = f.state.jobs[0];
+  for (const jobs of [[], [{...job, name: 'other'}], [job, job], [{...job, status: 'in_progress'}], [{...job, conclusion: 'failure'}]]) {
+    f.state.jobs = jobs; await assert.rejects(check(), /successful deployment/);
+  }
 });
 
-test('real Git publication commits coordinated pages and a deployment receipt atomically', async () => {
-  const f = fixture();
-  try {
-    const s = f.read(); let calls = 0;
-    const pages = [{path: 'Home.md', reason: 'link new page'}, {path: 'Guide.md', reason: 'update behavior'}, {path: 'New.md', reason: 'new docs'}];
-    const content = ['[Guide](Guide) [New](New)\n', '[Home](Home) Updated guide.\n', '[Guide](Guide) New docs.\n'];
-    const bundle = await planWiki({...s, complete: async ({messages}) => {const input = JSON.parse(messages[1].content); return {content: JSON.stringify(input.proposed_update ? facts(input.proposed_update, s.source) : calls++ === 0 ? {pages} : {path: pages[calls - 2].path, content: content[calls - 2]})};}});
-    const before = g(f.remote, ['rev-parse', 'master']);
-    const result = await f.publish(bundle);
-    assert.equal(result.changedPages, 3); assert.equal(result.alreadyDocumented, false);
-    assert.equal(g(f.remote, ['rev-parse', 'master^']), before);
-    assert.equal(g(f.remote, ['rev-parse', 'master']), result.commit);
-    assert.equal(g(f.remote, ['show', 'master:New.md']), '[Guide](Guide) New docs.');
-    const receipt = JSON.parse(g(f.remote, ['show', 'master:.clouseau-deployment.json']));
-    assert.equal(receipt.source_sha, f.context.sha); assert.equal(receipt.deployment_run_id, 12);
-    assert.equal(fs.readFileSync(path.join(f.wikiDirectory, 'Guide.md'), 'utf8'), 'Original guide.\n');
-    assert.equal(g(f.wikiDirectory, ['status', '--porcelain']), '');
-  } finally {f.close();}
+test('prepare verifies deployment, forwards planning callbacks, supports explicit drafts and skips repeated revisions', async t => {
+  const f = fixture(t);
+  const complete = () => {}, report = () => {}, diagnostic = () => {};
+  assert.deepEqual(await f.subject.prepareWiki({...f.input, complete, report, diagnostic}), {planned: true});
+  assert.equal(f.planned[0].complete, complete); assert.equal(f.planned[0].report, report); assert.equal(f.planned[0].diagnostic, diagnostic);
+  assert.deepEqual(f.planned[0].identity, identity);
+  f.state.jobs = [];
+  await assert.rejects(f.subject.prepareWiki(f.input), /successful deployment/);
+  const apiCount = f.apiCalls.length;
+  assert.deepEqual(await f.subject.prepareWiki({...f.input, draft: true}), {planned: true});
+  f.state.pages['.clouseau-deployment.json'] = JSON.stringify({version: 1, repository: 'example/upload', source_sha: base, deployment_run_id: 11});
+  await f.subject.prepareWiki({...f.input, draft: true});
+  f.state.pages['.clouseau-deployment.json'] = JSON.stringify({version: 1, repository: 'example/upload', source_sha: revision, deployment_run_id: 11});
+  assert.deepEqual(await f.subject.prepareWiki({...f.input, draft: true}), f.bundle);
+  assert.equal(f.planned.length, 3); assert.equal(f.apiCalls.length, apiCount);
+  assert.deepEqual(f.validated.at(-1).identity, identity);
 });
 
-test('unchanged pages record a truthful audit receipt and repeated source revisions are idempotent', async () => {
-  const f = fixture();
-  try {
-    const s = f.read(); const b = empty(s); b.updates = [{path: 'Guide.md', content: s.wiki['Guide.md']}];
-    const result = await f.publish(b);
-    assert.equal(result.changedPages, 0);
-    assert.equal(g(f.remote, ['diff', '--name-only', 'master^', 'master']), '.clouseau-deployment.json');
-    g(f.wikiDirectory, ['fetch', 'origin', 'master']); g(f.wikiDirectory, ['reset', '--hard', 'FETCH_HEAD']);
-    const repeated = await f.publish(empty(f.read()));
-    assert.equal(repeated.alreadyDocumented, true);
-    assert.equal(repeated.commit, result.commit);
-    assert.equal(g(f.remote, ['rev-parse', 'master']), result.commit);
-  } finally {f.close();}
+test('publish builds a private index, filters unchanged pages and pushes one atomic commit with a receipt', async t => {
+  const f = fixture(t);
+  f.bundle.updates = [{path: 'Guide.md', content: f.state.pages['Guide.md']}, {path: 'New.md', content: 'New guide.\n'}];
+  assert.deepEqual(await f.subject.publishWiki({...f.input, bundle: f.bundle}), {commit: 'commit', changedPages: 1, alreadyDocumented: false});
+  assert.deepEqual(f.created, ['clouseau-wiki-index-']); assert.deepEqual(f.disposed, ['/mock/index']);
+  assert.equal(f.validated[0].bundle, f.bundle);
+  const writes = f.calls.filter(call => call.command === 'hash-object');
+  assert.equal(writes.length, 2); assert.equal(writes[0].input, 'New guide.\n');
+  assert.deepEqual(JSON.parse(writes[1].input), {version: 1, repository: 'example/upload', source_sha: revision, deployment_run_id: 12});
+  const index = f.calls.filter(call => call.command === 'update-index');
+  assert.deepEqual(index.map(call => call.args), [
+    ['--add', '--cacheinfo', '100644', 'blob', 'New.md'],
+    ['--add', '--cacheinfo', '100644', 'blob', '.clouseau-deployment.json']
+  ]);
+  for (const call of f.calls.filter(call => ['read-tree', 'hash-object', 'update-index', 'write-tree', 'commit-tree', 'push'].includes(call.command))) {
+    assert.equal(call.env.GIT_INDEX_FILE, '/mock/index/index');
+    assert.equal(call.env.GIT_AUTHOR_NAME, 'github-actions[bot]');
+    assert.equal(call.env.GIT_COMMITTER_NAME, 'github-actions[bot]');
+    assert.equal(call.env.GIT_AUTHOR_EMAIL, '41898282+github-actions[bot]@users.noreply.github.com');
+    assert.equal(call.env.GIT_COMMITTER_EMAIL, call.env.GIT_AUTHOR_EMAIL);
+  }
+  assert.deepEqual(f.calls.find(call => call.command === 'read-tree').args, [base]);
+  assert.deepEqual(f.calls.find(call => call.command === 'commit-tree').args, ['tree', '-p', base]);
+  assert.equal(f.calls.find(call => call.command === 'commit-tree').input, `docs: update wiki for ${revision.slice(0, 12)}\n`);
+  assert.deepEqual(f.calls.at(-1).args, ['origin', 'commit:refs/heads/master']);
 });
 
-test('concurrent human wiki edits are preserved rather than rebased or overwritten', async () => {
-  const f = fixture();
-  try {
-    const b = empty(f.read()); b.updates = [{path: 'Guide.md', content: 'generated text'}];
-    const peer = path.join(f.temp, 'peer'); g(f.temp, ['clone', f.remote, peer]);
-    g(peer, ['config', 'user.name', 'Human']); g(peer, ['config', 'user.email', 'human@example.invalid']);
-    commit(peer, {'Guide.md': 'Important human correction.\n'}); g(peer, ['push', 'origin', 'master']);
-    await assert.rejects(f.publish(b), /Wiki changed/);
-    assert.equal(g(f.remote, ['show', 'master:Guide.md']), 'Important human correction.');
-  } finally {f.close();}
+test('publish revalidates previous receipts, is idempotent and refuses a concurrent wiki edit before writing', async t => {
+  const f = fixture(t);
+  f.state.fetched = 'c'.repeat(40);
+  await assert.rejects(f.subject.publishWiki({...f.input, bundle: f.bundle}), /Wiki changed/);
+  assert.deepEqual(f.created, []);
+  f.state.fetched = base;
+  f.state.pages['.clouseau-deployment.json'] = JSON.stringify({version: 1, repository: 'example/upload', source_sha: revision, deployment_run_id: 11});
+  assert.deepEqual(await f.subject.publishWiki({...f.input, bundle: f.bundle}), {commit: base, changedPages: 0, alreadyDocumented: true});
+  assert.equal(f.validated.length, 1); assert.deepEqual(f.created, []);
 });
 
-test('publication revalidates artifacts and a rejected push publishes no partial pages', async () => {
-  const f = fixture();
-  try {
-    const s = f.read();
-    await assert.rejects(f.publish({...empty(s), repository: 'wrong/repo'}), /identity/);
-    await assert.rejects(f.publish({...empty(s), updates: [{path: '../bad.md', content: 'bad'}]}), /Unsafe/);
-    write(f.remote, 'hooks/pre-receive', '#!/bin/sh\nexit 1\n'); fs.chmodSync(path.join(f.remote, 'hooks/pre-receive'), 0o700);
-    const before = g(f.remote, ['rev-parse', 'master']);
-    await assert.rejects(f.publish({...empty(s), updates: [{path: 'Guide.md', content: 'new page text'}]}), /Git operation failed: push/);
-    assert.equal(g(f.remote, ['rev-parse', 'master']), before);
-    assert.equal(g(f.remote, ['show', 'master:Guide.md']), 'Original guide.');
-    assert.equal(g(f.wikiDirectory, ['status', '--porcelain']), '');
-  } finally {f.close();}
-});
-
-test('draft generation never requires or implies deployment, while normal preparation does', async () => {
-  const {prepareWiki} = require('./wiki-git.cjs');
-  const f = fixture();
-  try {
-    const options = {github: f.github, context: f.context, config, sourceDirectory: f.sourceDirectory, wikiDirectory: f.wikiDirectory,
-      complete: async () => ({content: '{"pages":[]}'})};
-    assert.deepEqual((await prepareWiki(options)).updates, []);
-    f.state.jobs = [];
-    await assert.rejects(prepareWiki(options), /successful deployment/);
-    assert.deepEqual((await prepareWiki({...options, draft: true})).updates, []);
-    commit(f.wikiDirectory, {'.clouseau-deployment.json': JSON.stringify({version: 1, repository: 'example/upload', source_sha: f.context.sha, deployment_run_id: 11})});
-    const repeated = await prepareWiki({...options, draft: true, complete: () => assert.fail('same source revision must not spend model credits')});
-    assert.equal(repeated.updates.length, 0);
-  } finally {f.close();}
-});
-
-test('private Git index prevents a wiki symlink from writing outside the documentation tree', async () => {
-  const f = fixture();
-  try {
-    const sentinel = path.join(f.temp, 'sentinel.txt'); fs.writeFileSync(sentinel, 'human data');
-    fs.rmSync(path.join(f.wikiDirectory, 'Guide.md')); fs.symlinkSync(sentinel, path.join(f.wikiDirectory, 'Guide.md'));
-    g(f.wikiDirectory, ['add', '--all']); g(f.wikiDirectory, ['commit', '-m', 'symlink fixture']); g(f.wikiDirectory, ['push', 'origin', 'master']);
-    const result = await f.publish({...empty(f.read()), updates: [{path: 'Guide.md', content: 'Safe Markdown replacement.\n'}]});
-    assert.equal(result.changedPages, 1);
-    assert.equal(fs.readFileSync(sentinel, 'utf8'), 'human data');
-    assert.equal(g(f.remote, ['show', 'master:Guide.md']), 'Safe Markdown replacement.');
-    assert.match(g(f.remote, ['ls-tree', 'master', 'Guide.md']), /^100644/);
-  } finally {f.close();}
+test('unchanged snapshots still publish an audit receipt and a rejected push always disposes the index', async t => {
+  const f = fixture(t);
+  assert.equal((await f.subject.publishWiki({...f.input, bundle: f.bundle})).changedPages, 0);
+  assert.equal(f.calls.filter(call => call.command === 'hash-object').length, 1);
+  f.state.fail = 'push';
+  await assert.rejects(f.subject.publishWiki({...f.input, bundle: f.bundle}), /Git operation failed: push/);
+  assert.deepEqual(f.disposed, ['/mock/index', '/mock/index']);
 });

@@ -76,8 +76,8 @@ Compact successful reporting does not change the tests executed or any gate.
 
 CI runs only unit tests. A unit test file is `*.test.cjs` and mocks every
 dependency it uses (database, cache, HTTP and API clients, queues, and network
-or filesystem services, with clocks where relevant); a unit test may write a
-temporary directory it removes afterwards. The workflow and
+or filesystem services, with clocks where relevant). Real temporary directories
+belong in integration specs, even when the test removes them. The workflow and
 `scripts/verify-coverage` select `src/*.test.cjs` only.
 
 Tests that touch a real database, cache, HTTP or queue client, or that read
@@ -88,7 +88,9 @@ also lists `*.db.spec.*`, `*.http.spec.*`, `*.tenancy.spec.*` and
 repository so a maintainer can run them with `node --test <file>`. For example,
 `src/coverage-gate.int.spec.cjs` reads the committed coverage.py and Go profiles
 under `test/fixtures`; `src/coverage-gate.test.cjs` covers the same gate
-branches with inline data.
+branches with inline data. The `temp-dirs.test.cjs` and `wiki-git.test.cjs`
+unit counterparts mock filesystem, process lifecycle, Git and API dependencies;
+their real-I/O scenarios remain in the matching `*.int.spec.cjs` files.
 
 ## Hosted retention and cleanup
 

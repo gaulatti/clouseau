@@ -20,6 +20,17 @@ const edit = (line, value, text = LONG) => text.replace(`line${line} = ${line};`
 const quiet = () => {};
 const declare = (root, decision) => assert.equal(cli.main(['declare', `--${decision}`], {root, out: quiet}), 0);
 const fold = root => assert.equal(cli.main(['fold'], {root, out: quiet, env: FOLD_ENV}), 0);
+// The receipt stands under the diff binding; a review or publication would mean the `updated` path was left.
+function runtime(f) {
+  const seen = [];
+  const never = name => async () => {seen.push(name); throw new Error(`${name} must not run on the updated path`);};
+  return {seen, options: {standing: async () => ({applicable: true, usable: true, binding: 'diff'}), installed: () => ({}),
+    review: never('review'), publish: never('publish'), execute: f.execute, available: () => true}};
+}
+// The pull request changes line 1 of src/long.js and declares it.
+const declaredLong = decision => f => {
+  f.write(f.work, 'src/long.js', edit(1, 101)); declare(f.work, decision); f.commit(f.work, 'fix: change an early line');
+};
 const declarations = (directory, revision) => {
   const listed = git(directory, ['ls-tree', '--name-only', `${revision}:compat/declarations`]);
   return listed.trim().split('\n').filter(Boolean);
@@ -79,22 +90,11 @@ async function pullRepository(run, {engine = true, files = {}, feature = () => {
   } finally {delete process.env.GIT_SSH_COMMAND; delete process.env.GIT_CONFIG_GLOBAL; delete process.env.GIT_CONFIG_NOSYSTEM; fs.rmSync(root, {recursive: true, force: true});}
 }
 
-// The receipt stands under the diff binding; a review or publication would mean the `updated` path was left.
-function runtime(f) {
-  const seen = [];
-  const never = name => async () => {seen.push(name); throw new Error(`${name} must not run on the updated path`);};
-  return {seen, options: {standing: async () => ({applicable: true, usable: true, binding: 'diff'}), installed: () => ({}),
-    review: never('review'), publish: never('publish'), execute: f.execute, available: () => true}};
-}
 const args = f => {
   const filename = path.join(f.root, 'requirement.txt'); fs.writeFileSync(filename, 'Change the early lines.');
   return {pr: '7', directory: f.work, 'request-file': filename, harness: 'claude'};
 };
 
-// The pull request changes line 1 of src/long.js and declares it.
-const declaredLong = decision => f => {
-  f.write(f.work, 'src/long.js', edit(1, 101)); declare(f.work, decision); f.commit(f.work, 'fix: change an early line');
-};
 // The earlier pull request changes a distant line of the same file, so the normalized diff of the pull request is unchanged.
 const earlierLong = (folded = true) => directory => {
   fs.writeFileSync(path.join(directory, 'src/long.js'), edit(18, 118));

@@ -13,6 +13,9 @@ const gate = require('./coverage-gate.cjs');
 const fixtures = path.join(__dirname, '..', 'test', 'fixtures', 'swift');
 const SWIFT = ['.swift'];
 
+const measure = (text, directory, source, notes) => gate.counters(text, source, 'lcov', directory, undefined, {suffixes: SWIFT, notes});
+const failure = run => {try {run();} catch (error) {return error.message;} return assert.fail('expected a failure');};
+
 // A temporary copy of the Swift package; `run(directory)` gets its real path.
 function withPackage(run) {
   const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'clouseau-swift-')));
@@ -23,9 +26,6 @@ function withPackage(run) {
 }
 
 const committed = (name, directory) => fs.readFileSync(path.join(fixtures, name), 'utf8').replaceAll('@ROOT@', directory);
-const measure = (text, directory, source, notes) => gate.counters(text, source, 'lcov', directory, undefined, {suffixes: SWIFT, notes});
-const failure = run => {try {run();} catch (error) {return error.message;} return assert.fail('expected a failure');};
-
 test('real llvm-cov lcov of a fully tested Swift package measures every executable line and no branch', () => withPackage(directory => {
   const notes = [];
   assert.deepEqual(measure(committed('full.lcov', directory), directory, 'Sources', notes), {lines: [9, 9], branches: [0, 0]});

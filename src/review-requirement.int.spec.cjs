@@ -13,6 +13,8 @@ const HEAD = 'a'.repeat(40);
 const CACHE_ID = 'b'.repeat(64);
 const REQUEST = 'Reject missing input.\n';
 
+const pointerFile = state => path.join(state, 'requirements', `${digest({repository: REPOSITORY, branch: BRANCH})}.json`);
+const read = (state, extra = {}) => readRequirement({state, repository: REPOSITORY, branch: BRANCH, contains: sha => sha === HEAD, ...extra});
 function withState(run) {
   const state = fs.mkdtempSync(path.join(os.tmpdir(), 'clouseau-requirement-'));
   try {return run(state);} finally {fs.rmSync(state, {recursive: true, force: true});}
@@ -22,8 +24,6 @@ const record = (state, extra = {}) => {
   recordRequirement({state, repository: REPOSITORY, branch: BRANCH, head: HEAD, cacheId: CACHE_ID, cache, request: REQUEST, additional: [], ...extra});
   return cache;
 };
-const pointerFile = state => path.join(state, 'requirements', `${digest({repository: REPOSITORY, branch: BRANCH})}.json`);
-const read = (state, extra = {}) => readRequirement({state, repository: REPOSITORY, branch: BRANCH, contains: sha => sha === HEAD, ...extra});
 const edit = (file, change) => fs.writeFileSync(file, JSON.stringify({...JSON.parse(fs.readFileSync(file, 'utf8')), ...change}));
 
 test('the requirement of an accepted review is stored byte for byte with its record and found again by repository and branch', () => withState(state => {
