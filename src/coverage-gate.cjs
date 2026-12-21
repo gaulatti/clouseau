@@ -159,13 +159,57 @@ function planMain(argv, cwd) {
   return checkPlan(loadRecipe(argv[0], cwd), path.resolve(cwd, argv[1] ?? '.'));
 }
 
+// Repository-wide regression rule on the gate path: a metric fails only when its UNCOVERED count (total minus covered)
+// exceeds the base revision's. A lower covered/total ratio with unchanged uncovered counts passes; a zero-total metric
+// has no uncovered lines or branches, so it cannot exceed the base.
+const METRICS = ['lines', 'branches'];
+function enforceUncoveredRatchet(baseline, totals) {
+  const failures = [];
+  for (const metric of METRICS) {
+    const [baseTotal, baseCovered] = baseline[metric];
+    const [total, covered] = totals[metric];
+    const baseUncovered = baseTotal - baseCovered;
+    const uncovered = total - covered;
+    if (uncovered > baseUncovered) {
+      failures.push(`${metric}: repository-wide coverage fell below the base revision (base ${baseCovered}/${baseTotal}, now ${covered}/${total}) ` +
+        `(uncovered base ${baseUncovered}, now ${uncovered})`);
+    }
+  }
+  return failures;
+}
+
+// Changed-line gating plus the uncovered-count ratchet. enforceChanged receives the base totals as its totals, so its
+// percentage comparison cannot fire here; its changed-line checks run unchanged. Failures are merged per metric (lines
+// before branches, changed-line before ratchet), and the optional uncovered sample stays last.
+function changedGate({detail, changed: changedMap, totals, baseline, directory}) {
+  let result;
+  let changedError = null;
+  try {
+    result = changed.enforceChanged({detail, changed: changedMap, totals: baseline, baseline, directory});
+  } catch (error) {
+    changedError = error;
+  }
+  const ratchet = enforceUncoveredRatchet(baseline, totals);
+  if (!changedError) {
+    if (ratchet.length) fail(ratchet.join('; '));
+    return result;
+  }
+  if (!ratchet.length) throw changedError;
+  const message = changedError.message;
+  const head = message.split('; uncovered: ')[0];
+  const sample = message.slice(head.length);
+  const changedFailures = head.split('; ');
+  const merged = METRICS.flatMap(metric => [...changedFailures, ...ratchet].filter(failure => failure.startsWith(`${metric}: `)));
+  fail(merged.join('; ') + sample);
+}
+
 // Changed-line mode: the PR's added or modified lines and branches must be covered and the repository-wide
-// totals must not fall below `baselineFile`. `run` is the process runner used for `git diff`.
+// uncovered line and branch counts must not exceed `baselineFile`'s. `run` is the process runner used for `git diff`.
 function changedCheck(report, sourceDirectory, format, cwd, baseRef, baselineFile, run, options) {
   const baseline = changed.readBaseline(baselineFile);
   const detail = new Map();
   const totals = measure(report, sourceDirectory, format, cwd, detail, options);
-  return changed.enforceChanged({detail, changed: changed.changedLines(cwd, baseRef, run), totals, baseline, directory: cwd});
+  return changedGate({detail, changed: changed.changedLines(cwd, baseRef, run), totals, baseline, directory: cwd});
 }
 
 function changedPlan(parts, directory, baseRef, baselineFile, run, notes) {
@@ -173,7 +217,7 @@ function changedPlan(parts, directory, baseRef, baselineFile, run, notes) {
   const detail = new Map();
   const {totals} = measurePlan(parts, directory, detail, notes);
   const root = realPath(path.resolve(directory), '/');
-  return changed.enforceChanged({detail, changed: changed.changedLines(root, baseRef, run), totals, baseline, directory: root});
+  return changedGate({detail, changed: changed.changedLines(root, baseRef, run), totals, baseline, directory: root});
 }
 
 // Declared mode: the totals (or, for per-file minimums, each file) must reach the minimums that package.json declares at
@@ -274,4 +318,4 @@ function main(argv, {cwd, stdout, stderr}) {
   }
 }
 
-module.exports = {readReport, counters, measure, enforce, check, measurePlan, checkPlan, planMain, changedCheck, changedPlan, declaredCheck, declaredPlan, main};
+module.exports = {readReport, counters, measure, enforce, check, measurePlan, checkPlan, planMain, enforceUncoveredRatchet, changedGate, changedCheck, changedPlan, declaredCheck, declaredPlan, main};

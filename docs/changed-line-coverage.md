@@ -5,8 +5,8 @@ application. A repository whose existing coverage is far below that can opt in t
 a different gate instead of being blocked by it:
 
 > Every line and branch the pull request **adds or modifies** must be covered,
-> and the repository-wide line and branch coverage must not fall below the base
-> revision's.
+> and the repository-wide **uncovered** line and branch counts must not exceed the
+> base revision's.
 
 Nothing changes for a repository that does not opt in: with the setting unset
 (or `exact`) the gate, its output and the assessment and approval wording are
@@ -131,10 +131,24 @@ mode a plan whose parts all lack branches still fails (`No branches measured`); 
 
 ## Regression rule
 
-For lines and for branches, `covered/total` of the pull request must be at least
-`covered/total` of the baseline, compared exactly with integer arithmetic. A
-failure prints both fractions, for example `(base 5/10, now 4/10)`. A
-baseline total of zero is accepted for a metric the repository does not have.
+The repository-wide rule counts uncovered lines and uncovered branches, not percentages.
+For lines and for branches, the uncovered count is `total - covered`. The pull request
+fails a metric only when its uncovered count is greater than the base revision's for that
+metric. Lines and branches are compared independently: an increase in either fails, and a
+decrease in one does not offset an increase in the other.
+
+A lower `covered/total` ratio with unchanged uncovered counts passes. For example, deleting
+covered code that leaves 8 uncovered lines and 16 uncovered branches on both sides passes,
+even though the ratio fell. A failure prints both fractions and both uncovered counts, for
+example `lines: repository-wide coverage fell below the base revision (base 12/20, now 11/20)
+(uncovered base 8, now 9)`.
+
+The changed-line rule is unchanged: every changed line and branch must be covered, and the
+failure message lists each uncovered changed line or branch. When both rules fail, the
+changed-line message comes first for each metric, followed by the uncovered-count message.
+
+A baseline total of zero is accepted for a metric the repository does not have. A metric
+with a zero total has no uncovered lines or branches, so it cannot exceed the base.
 
 ## Limits
 
