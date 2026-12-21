@@ -1,22 +1,82 @@
 'use strict';
-const {test} = require('node:test');
+// Mocked unit tests for the LCOV reader and the coverage gate's text-report path. Every filesystem call the production code
+// makes (realpathSync, readdirSync, statSync, readFileSync, existsSync) is served from an in-memory tree installed with
+// node:test mock.method, so nothing touches the disk. The filesystem-backed counterpart is coverage-lcov.int.spec.cjs, which
+// no CI unit-test command runs.
+const {test, mock, afterEach} = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 const gate = require('./coverage-gate.cjs');
 const {evaluate, toLcov} = require('./v8-coverage.cjs');
 
-function tree(run, files = {'a.cjs': 'module.exports = 1;\n', 'b.mjs': 'export default 2;\n'}) {
-  const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'clouseau-lcov-')));
-  try {
-    fs.mkdirSync(path.join(directory, 'src'));
-    for (const [name, text] of Object.entries(files)) {
-      fs.mkdirSync(path.dirname(path.join(directory, 'src', name)), {recursive: true});
-      fs.writeFileSync(path.join(directory, 'src', name), text);
+afterEach(() => mock.restoreAll());
+
+const ROOT = path.resolve('/virtual/checkout');
+const enoent = (operation, file) => Object.assign(new Error(`ENOENT: no such file or directory, ${operation} '${file}'`), {code: 'ENOENT'});
+
+// The in-memory tree. Keys of `files` are relative to ROOT/src; a string is a file's text, and {link} is a symbolic link to
+// another file under ROOT/src. Returns `write`, which adds or replaces a file given a path relative to ROOT.
+function install(files) {
+  const nodes = new Map();
+  const ensureDirectory = directory => {
+    if (nodes.has(directory)) return;
+    if (directory !== path.dirname(directory)) ensureDirectory(path.dirname(directory));
+    nodes.set(directory, {kind: 'dir'});
+  };
+  const put = (file, value) => {
+    ensureDirectory(path.dirname(file));
+    nodes.set(file, value);
+  };
+  const source = name => path.join(ROOT, 'src', name);
+  ensureDirectory(source(''));
+  for (const [name, value] of Object.entries(files)) {
+    put(source(name), typeof value === 'string' ? {kind: 'file', text: value} : {kind: 'link', target: source(value.link)});
+  }
+  const follow = file => {
+    let node = nodes.get(file);
+    for (let hops = 0; node?.kind === 'link' && hops < 8; hops++) node = nodes.get(node.target);
+    return node?.kind === 'link' ? undefined : node;
+  };
+  const realpath = file => {
+    const node = nodes.get(file);
+    if (!node) throw enoent('realpath', file);
+    return node.kind === 'link' ? realpath(node.target) : file;
+  };
+  mock.restoreAll();
+  mock.method(fs, 'realpathSync', file => realpath(path.resolve(file)));
+  mock.method(fs, 'statSync', (file, options) => {
+    const node = follow(path.resolve(file));
+    if (!node) {
+      if (options?.throwIfNoEntry === false) return undefined;
+      throw enoent('stat', file);
     }
-    return run(directory);
-  } finally {fs.rmSync(directory, {recursive: true, force: true});}
+    return {isFile: () => node.kind === 'file', isDirectory: () => node.kind === 'dir'};
+  });
+  mock.method(fs, 'existsSync', file => follow(path.resolve(file)) !== undefined);
+  mock.method(fs, 'readFileSync', file => {
+    const node = follow(path.resolve(file));
+    if (node?.kind !== 'file') throw enoent('open', file);
+    return node.text;
+  });
+  mock.method(fs, 'readdirSync', (directory, options) => {
+    const folder = path.resolve(directory);
+    if (nodes.get(folder)?.kind !== 'dir') throw enoent('scandir', directory);
+    const children = [...nodes.keys()].filter(file => file !== folder && path.dirname(file) === folder).map(file => ({file, name: path.basename(file)}))
+      .sort((a, b) => a.name.localeCompare(b.name, 'en'));
+    if (!options?.withFileTypes) return children.map(child => child.name);
+    return children.map(({file, name}) => {
+      const node = nodes.get(file);
+      return {name, isDirectory: () => node.kind === 'dir', isFile: () => node.kind === 'file', isSymbolicLink: () => node.kind === 'link'};
+    });
+  });
+  return {write: (relative, text) => put(path.join(ROOT, relative), {kind: 'file', text})};
+}
+
+// Runs `run` against the in-memory checkout ROOT, whose src holds `files`.
+function tree(run, files = {'a.cjs': 'module.exports = 1;\n', 'b.mjs': 'export default 2;\n'}) {
+  const memory = install(files);
+  return run(ROOT, memory);
 }
 
 const record = (file, {da = ['1,1'], br = ['1,0,0,1'], extra = [], lf = da.length, lh = da.filter(row => !row.endsWith(',0')).length,
@@ -50,34 +110,28 @@ test('unrecognized LCOV record tags are ignored and noted, never a failure', () 
   assert.throws(() => measure(directory, 'BRDA:1,0,0,1\n' + both()), /outside a source record/);
 }));
 
-test('the gate reads a text report from disk and enforces exactness', () => tree(directory => {
-  const report = path.join(directory, 'node.lcov');
-  fs.writeFileSync(report, both());
-  assert.equal(gate.main(['check', report, path.join(directory, 'src'), 'lcov'], {cwd: directory, stdout: () => {}, stderr: () => {}}), 0);
-  fs.writeFileSync(report, both({da: ['1,0'], br: ['1,0,0,0']}));
-  assert.equal(gate.main(['check', report, path.join(directory, 'src'), 'lcov'], {cwd: directory, stdout: () => {}, stderr: () => {}}), 1);
+test('the gate reads a text report from disk and enforces exactness', () => tree((directory, memory) => {
+  memory.write(path.join('node.lcov'), both());
+  assert.equal(gate.main(['check', path.join(directory, 'node.lcov'), path.join(directory, 'src'), 'lcov'], {cwd: directory, stdout: () => {}, stderr: () => {}}), 0);
+  memory.write(path.join('node.lcov'), both({da: ['1,0'], br: ['1,0,0,0']}));
+  assert.equal(gate.main(['check', path.join(directory, 'node.lcov'), path.join(directory, 'src'), 'lcov'], {cwd: directory, stdout: () => {}, stderr: () => {}}), 1);
 }));
 
-test('the repository V8 writer output is readable by the reader', () => tree(directory => {
-  const files = evaluate({root: directory, source: 'src', coverage: (() => {
-    const raw = path.join(directory, 'raw');
-    fs.mkdirSync(raw);
-    const ranges = name => ({url: `file://${path.join(directory, 'src', name)}`, functions: [{functionName: '', isBlockCoverage: true,
-      ranges: [{startOffset: 0, endOffset: 18, count: 1}]}]});
-    fs.writeFileSync(path.join(raw, 'one.json'), JSON.stringify({result: [ranges('a.cjs'), ranges('b.mjs')]}));
-    return raw;
-  })()});
+test('the repository V8 writer output is readable by the reader', () => tree((directory, memory) => {
+  const ranges = name => ({url: `file://${path.join(directory, 'src', name)}`, functions: [{functionName: '', isBlockCoverage: true,
+    ranges: [{startOffset: 0, endOffset: 18, count: 1}]}]});
+  memory.write('raw/coverage-1-2-3.json', JSON.stringify({result: [ranges('a.cjs'), ranges('b.mjs')]}));
+  const files = evaluate({root: directory, source: 'src', coverage: path.join(directory, 'raw')});
   const counts = measure(directory, toLcov(files));
   assert.equal(counts.lines[0], 2);
-  assert.ok(counts.lines[1] <= counts.lines[0]);
+  assert.equal(counts.lines[1], 2);
 }));
 
-test('LCOV names the cause and the repairs when application source coverage is missing', () => tree(directory => {
+test('LCOV names the cause and the repairs when application source coverage is missing', () => tree((directory, memory) => {
   assert.throws(() => measure(directory, record('src/a.cjs')), error => /^Missing application source coverage: .*b\.mjs\nLikely causes and repairs:\n1\. .*--coverageProvider=v8/.test(error.message) &&
     /2\. .*source_directory/.test(error.message) && /3\. No test imports/.test(error.message) && !/Detected:/.test(error.message));
-  fs.mkdirSync(path.join(directory, 'src', '.clouseau-ci'));
-  fs.writeFileSync(path.join(directory, 'src', '.clouseau-ci', 'x.cjs'), 'module.exports = 1;\n');
-  fs.writeFileSync(path.join(directory, 'src', 'shape.types.ts'), 'export type S = string;\n');
+  memory.write('src/.clouseau-ci/x.cjs', 'module.exports = 1;\n');
+  memory.write('src/shape.types.ts', 'export type S = string;\n');
   assert.throws(() => measure(directory, record('src/a.cjs')), error => /Detected: 1 missing file\(s\) have type-only names/.test(error.message) &&
     /Detected: 1 missing file\(s\) are under a \.clouseau-ci directory/.test(error.message));
 }));
@@ -131,7 +185,6 @@ test('reports outside the application inventory are ignored and bad inventories 
   rejects(both(), /No application JS\/TS sources found/, {});
   rejects(both(), /ignore directives are not allowed/, {'a.cjs': '/* c8 ignore next */\n', 'b.mjs': ''});
   tree(directory => {
-    fs.symlinkSync(path.join(directory, 'src', 'a.cjs'), path.join(directory, 'src', 'link.cjs'));
     assert.throws(() => measure(directory, both()), /Symbolic or escaped/);
-  });
+  }, {'a.cjs': 'module.exports = 1;\n', 'b.mjs': 'export default 2;\n', 'link.cjs': {link: 'a.cjs'}});
 });

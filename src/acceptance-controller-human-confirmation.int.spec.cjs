@@ -1,4 +1,6 @@
 'use strict';
+// Filesystem-backed integration spec (acceptance-controller-human-confirmation.int.spec.cjs): it creates temp directories and a
+// record file on disk, so no CI unit-test command runs it. Its mocked unit coverage is in acceptance-controller-human-confirmation-mocked.test.cjs.
 // Owner confirmation of a signed review that carries findings (protected `human_review: "signed"`) under the protected
 // `confirmation: "diff"`: while the signed review carries findings, only a confirmation of the exact head counts; nothing
 // carries. A hold without findings keeps the diff rule. Kept apart from acceptance-controller-human-review.test.cjs so a change here does not resend that file as review evidence.
