@@ -6,7 +6,7 @@ const {localReview} = require('../src/local-review.cjs');
 const crypto = require('node:crypto');
 const {digest} = require('../src/acceptance.cjs');
 
-async function fixture() {
+async function fixture({reviewerDigest} = {}) {
   const f = await prepareCase(CASES[0]);
   Object.assign(f.snapshot, {number: 0, prior_findings: []}); refresh(f.snapshot);
   let calls = 0;
@@ -27,14 +27,17 @@ async function fixture() {
     controls: false, technical: JSON.parse(f.snapshot.sources.verification.content)};
   const keys = crypto.generateKeyPairSync('ed25519');
   f.privateKey = keys.privateKey.export({type: 'pkcs8', format: 'pem'});
-  f.trust = {mode: 'required', reviewer_sha: 'e'.repeat(40), reviewer_digest: require('../src/local-version.cjs').engineDigest(), max_age_seconds: 172800,
+  // engineDigest() with no argument walks this checkout's source tree; a caller may supply the digest and skip that read.
+  f.trust = {mode: 'required', reviewer_sha: 'e'.repeat(40),
+    reviewer_digest: reviewerDigest ?? require('../src/local-version.cjs').engineDigest(), max_age_seconds: 172800,
     keys: [{id: 'test-runner', issuer: 'fictional-runner', github_actor: 'fixture-author', revoked: false,
       public_key: keys.publicKey.export({type: 'spki', format: 'pem'})}]};
+  // The receipt code defaults its reviewer digest to a real engineDigest() walk, so the chosen digest is passed to it explicitly.
   f.issue = {record: f.record, privateKey: f.privateKey, keyId: 'test-runner', issuer: 'fictional-runner',
-    reviewerSha: f.trust.reviewer_sha, now: 10000000, nonce: 'f'.repeat(64)};
+    reviewerSha: f.trust.reviewer_sha, reviewerDigest: f.trust.reviewer_digest, now: 10000000, nonce: 'f'.repeat(64)};
   f.expected = {trust: f.trust, repository: f.snapshot.repository, author: 'fixture-author', headSha: f.snapshot.head_sha,
-    baseSha: f.snapshot.base_sha, reviewerSha: f.trust.reviewer_sha, configDigest: f.snapshot.config_digest,
-    policyDigest: f.snapshot.policy_digest, now: 10000000};
+    baseSha: f.snapshot.base_sha, reviewerSha: f.trust.reviewer_sha, reviewerDigest: f.trust.reviewer_digest,
+    configDigest: f.snapshot.config_digest, policyDigest: f.snapshot.policy_digest, now: 10000000};
   return f;
 }
 

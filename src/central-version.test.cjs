@@ -16,6 +16,12 @@ const {digest} = require('./acceptance.cjs');
 
 const first = 'a'.repeat(40);
 const second = 'b'.repeat(40);
+// The acceptance code reads the checkout's policy document through its own directory; these cases supply its text instead.
+function policyText(t) {
+  const read = fs.readFileSync;
+  t.mock.method(fs, 'readFileSync', (file, ...rest) => (String(file).endsWith(path.join('policy', 'change-acceptance.md')) ?
+    'Acceptance policy text.' : read(file, ...rest)));
+}
 test('protected central main resolves once; a branch advance cannot change frozen outputs and the next run advances', async () => {
   let branch = {name: 'main', protected: true, commit: {sha: first}};
   let calls = 0;
@@ -69,8 +75,9 @@ test('the bootstrap uses the frozen release digest implementation so algorithm r
 });
 
 
-test('central authorization is exclusive and engine identity cannot come from a receipt or proposed configuration', async () => {
-  const f = await fixture();
+test('central authorization is exclusive and engine identity cannot come from a receipt or proposed configuration', async t => {
+  policyText(t);
+  const f = await fixture({reviewerDigest: 'd'.repeat(64)});
   const engine = {...SOURCE, sha: f.issue.reviewerSha, digest: f.trust.reviewer_digest};
   const trust = {...f.trust, central_source: {...SOURCE}};
   delete trust.reviewer_digest;
@@ -92,7 +99,15 @@ test('central authorization is exclusive and engine identity cannot come from a 
     assert.throws(() => verifyReceipt(bundle, {...f.expected, trust, engine: selected}), /engine mismatch.*never accepted as evidence/);
   }
   assert.throws(() => verifyReceipt(bundle, {...f.expected, trust, engine, reviewerDigest: '0'.repeat(64)}), /engine mismatch/);
-  const config = {...require('./config.cjs').loadConfig('.github/clouseau.json'), local_review: trust};
+  // The trusted repository configuration, held in memory: the fields createPolicy reads, with no file read.
+  const repoConfig = {version: 2, base_branch: 'main', workflow: 'ci.yml',
+    verification: {job: 'verify', steps: ['Enforce 100% line and branch coverage', 'Test approval policy',
+      'Test distributable action without Git metadata', 'Test workflow security']},
+    manual_reviewer: 'gaulatti', hosted_review: 'manual', repository_policy: '.github/clouseau.md', readme: 'README.md',
+    sensitive_paths: ['action.yml', 'bin/', 'skills/', 'src/', 'policy/', 'compat/', 'test/', 'scripts/', 'requirements-test.txt'],
+    deployment: null, acceptance: {examiner: 'deepseek-flash', challenger: 'deepseek-v4-pro', grader: 'routed',
+      grading_model: 'deepseek-flash', repair_attempts: 2}, merge_mode: 'automatic'};
+  const config = {...repoConfig, local_review: trust};
   // A central-source config without trusted run outputs grants no authority.
   assert.throws(() => createPolicy(config), /frozen engine/);
   const assessment = {engine};
@@ -102,9 +117,10 @@ test('central authorization is exclusive and engine identity cannot come from a 
   await assert.rejects(policy.finalize({assessment: {engine: {...engine, sha: second}}}), /different frozen engine/);
 });
 
-test('every receipt failure carries one fixed class, and an engine mismatch is reported only after every other check passes', async () => {
+test('every receipt failure carries one fixed class, and an engine mismatch is reported only after every other check passes', async t => {
   const crypto = require('node:crypto');
-  const f = await fixture();
+  policyText(t);
+  const f = await fixture({reviewerDigest: 'd'.repeat(64)});
   const engine = {...SOURCE, sha: f.issue.reviewerSha, digest: f.trust.reviewer_digest};
   const trust = {...f.trust, central_source: {...SOURCE}};
   delete trust.reviewer_digest;
@@ -182,8 +198,9 @@ test('run environment is verified against the engine source in a checkout withou
   }
 });
 
-test('a trusted frozen workflow can migrate legacy digest enrollment without accepting receipt-provided identity', async () => {
-  const f = await fixture();
+test('a trusted frozen workflow can migrate legacy digest enrollment without accepting receipt-provided identity', async t => {
+  policyText(t);
+  const f = await fixture({reviewerDigest: 'd'.repeat(64)});
   const engine = {...SOURCE, sha: f.issue.reviewerSha, digest: f.trust.reviewer_digest};
   const oldTrust = {...f.trust, reviewer_digest: '0'.repeat(64)};
   const bundle = issueReceipt(f.issue);
@@ -195,12 +212,15 @@ test('a trusted frozen workflow can migrate legacy digest enrollment without acc
 
 
 
-test('immutable historical engine evidence is text, never an executed or selected engine', () => {
+test('immutable historical engine evidence is text, never an executed or selected engine', t => {
   assert.deepEqual(engineEvidence('.clouseau-ci/src/policy.cjs', second), {relative: 'src/policy.cjs', ref: second});
   assert.deepEqual(engineEvidence(`.clouseau-ci/src/policy.cjs@${first}`, second), {relative: 'src/policy.cjs', ref: first});
   for (const [filename, revision] of [['src/policy.cjs', second], ['.clouseau-ci/src/policy.cjs', null],
     ['.clouseau-ci/../outside', second], ['.clouseau-ci/src/policy.cjs@main', second]]) assert.throws(() => engineEvidence(filename, revision));
-  assert.match(readEngineEvidence('.clouseau-ci/src/local-version.cjs', second), /function engineDigest/);
+  // The checkout's own file is replaced by its text, so the default-root read never happens.
+  const localVersion = '.clouseau-ci/src/local-version.cjs';
+  t.mock.method(fs, 'readFileSync', () => Buffer.from('function engineDigest() {}'));
+  assert.match(readEngineEvidence(localVersion, second), /function engineDigest/);
 });
 
 test('uncached historical source fetch is bounded to the fixed public repository and never falls back to current bytes', t => {
@@ -343,6 +363,7 @@ test('a checkout with uncommitted or untracked source cannot identify the frozen
 test('identifying the engine without a root names this checkout, with its digest and Git answers supplied by mocks', t => {
   t.mock.method(require('./local-version.cjs'), 'engineDigest', () => 'e'.repeat(64));
   t.mock.method(cp, 'execFileSync', (program, args) => (args.includes('rev-parse') ? `${first}\n` : ''));
+  t.mock.method(fs, 'existsSync', p => p === path.join(__dirname, '..', '.git'));
   assert.equal(identifyEngine(first).digest, 'e'.repeat(64));
 });
 
