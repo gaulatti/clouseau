@@ -97,7 +97,7 @@ finished call again.
 
 ## Cost
 
-Measured from the recorded usage of the end-to-end fake runs (`src/hosted-chunked-flow.test.cjs`), priced with the published
+Measured from the recorded usage of the end-to-end fake runs (`src/hosted-chunked-flow.int.spec.cjs`), priced with the published
 tariffs in `src/review-cost.cjs` (as of 2026-10-18; USD per million tokens: `deepseek-flash` miss 0.15 and output 0.60,
 `deepseek-v4-pro` miss 0.66 and output 1.98), examiner on flash, challenger on v4-pro, no cache hits assumed, 4,000 output
 tokens per investigation call and 500 for the others. `review-cost` reports a lower and an upper estimate (the upper is twice

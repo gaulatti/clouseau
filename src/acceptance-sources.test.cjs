@@ -33,6 +33,18 @@ function fixture() {
     technical: {run_id: 42, head_sha: 'a'.repeat(40), conclusion: 'success'}};
 }
 
+// The unbounded collection is the hosted chunked review's (docs/chunked-hosted.md). Its cap and changed-file limit were reached
+// only by the filesystem-backed integration spec; this mocked fixture reaches both arms of each choice.
+test('the unbounded collection of a hosted chunked review binds the same sources as the bounded one, without the single-snapshot cap', async () => {
+  const bounded = await collectSnapshot(fixture());
+  const unbounded = await collectSnapshot({...fixture(), unbounded: true});
+  assert.equal(unbounded.repository, bounded.repository);
+  assert.equal(unbounded.head_sha, bounded.head_sha);
+  assert.deepEqual(unbounded.paths, bounded.paths);
+  assert.equal(unbounded.sources[`${fixture().pr.head.sha}:src/upload.rs`].authority, 'untrusted');
+  assert.match(unbounded.digest, /^[a-f0-9]{64}$/);
+});
+
 test('source collection binds complete base/head blobs, authority, precedent, tickets and runtime identity', async () => {
   const f = fixture();
   const snapshot = await collectSnapshot(f);

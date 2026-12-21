@@ -1,10 +1,74 @@
 'use strict';
 
-const {test} = require('node:test');
+const {test, mock} = require('node:test');
 const assert = require('node:assert/strict');
 const hosted = require('./hosted-chunked.cjs');
+const wiring = require('./chunked-wiring.cjs');
+const {ChunkedReviewRefusal} = require('./chunked-review.cjs');
 const {validateConfig} = require('./config.cjs');
 const {CONFIG} = require('../test/hosted-large-pr.cjs');
+
+// hosted-chunked.cjs destructures chunkedReview at load, so a stub must be in the module cache before it loads. This loads a
+// fresh copy of hosted-chunked.cjs with that one collaborator replaced, then restores the cache so other tests are unaffected.
+function loadWithChunkedReview(chunkedReview) {
+  const hostedPath = require.resolve('./hosted-chunked.cjs'), reviewPath = require.resolve('./chunked-review.cjs');
+  const savedHosted = require.cache[hostedPath], savedReview = require.cache[reviewPath];
+  require.cache[reviewPath] = {id: reviewPath, filename: reviewPath, loaded: true, exports: {...require('./chunked-review.cjs'), chunkedReview}};
+  delete require.cache[hostedPath];
+  try {
+    return require('./hosted-chunked.cjs');
+  } finally {
+    if (savedReview) require.cache[reviewPath] = savedReview; else delete require.cache[reviewPath];
+    if (savedHosted) require.cache[hostedPath] = savedHosted; else delete require.cache[hostedPath];
+  }
+}
+
+const ACTIVE = {max_units: 5, max_input_tokens: 1000000, params: {C: 1}, concurrency: 2, unit_deadline_ms: 1000, integration_cap: 3,
+  integration_call_seams: 4, integration_max_seams: 5};
+const reviewArgs = (extra = {}) => ({snapshot: {marker: 'snap', sources: {}}, active: ACTIVE, config: {examiner: 'x'},
+  fetchImpl: async () => { throw new Error('no provider in this unit test'); }, wait: async () => {}, log() {}, observe() {}, journal: {},
+  scope: 'digest', ...extra});
+
+// Mocked stand-in for the review path that only the filesystem-backed integration spec reached: the planning hooks and the
+// chunked review are replaced; no provider, repository or filesystem is used.
+test('the hosted review plans, checks the caps and hands the units to the chunked review with the protected parameters', async () => {
+  try {
+    const calls = [];
+    const hosted = loadWithChunkedReview(async args => { calls.push(args); return {result: {decision: 'auto_approve', reviews: []}, partition: {units: [{id: 'u1'}]}}; });
+    const plan = {units: [{id: 'u1', cost: 10}]}, seams = [{id: 's1'}];
+    mock.method(wiring, 'activeHooks', () => ({plan: snapshot => { assert.equal(snapshot.marker, 'snap'); return plan; },
+      seams: args => { assert.equal(args.plan, plan); return seams; }}));
+    const run = await hosted.review(reviewArgs());
+    assert.deepEqual(run, {result: {decision: 'auto_approve', reviews: []}, partition: {units: [{id: 'u1'}]}, seams});
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].plan, plan);
+    assert.deepEqual(calls[0].seams, seams);
+    assert.equal(calls[0].scope, 'digest');
+    assert.equal(typeof calls[0].ask, 'function');
+    assert.deepEqual(calls[0].chunked, {params: ACTIVE.params, concurrency: 2, unit_deadline_ms: 1000, integration_cap: 3,
+      integration_call_seams: 4, integration_max_seams: 5});
+  } finally {
+    mock.restoreAll();
+  }
+});
+
+test('a chunked review that stops is held with its cause named, a cap is held before any call, and other failures are not held', async () => {
+  try {
+    mock.method(wiring, 'activeHooks', () => ({plan: () => ({units: [{cost: 1}]}), seams: () => []}));
+    const stopping = loadWithChunkedReview(async () => { throw new ChunkedReviewRefusal('integration_incomplete', 'a seam was left open'); });
+    await assert.rejects(stopping.review(reviewArgs()), error => error.name === 'HostedChunkedHold' &&
+      error.cause_code === 'chunked_integration_incomplete' && /Held, not failed: the chunked review stopped: a seam was left open/.test(error.message));
+    const failing = loadWithChunkedReview(async () => { throw new Error('provider exploded'); });
+    await assert.rejects(failing.review(reviewArgs()), error => error.message === 'provider exploded' && error.name !== 'HostedChunkedHold');
+    let called = 0;
+    const capped = loadWithChunkedReview(async () => { called++; return {}; });
+    mock.method(wiring, 'activeHooks', () => ({plan: () => ({units: Array.from({length: 6}, () => ({cost: 1}))}), seams: () => []}));
+    await assert.rejects(capped.review(reviewArgs()), error => error.cause_code === 'chunked_unit_cap');
+    assert.equal(called, 0, 'the unit cap holds before any chunked review starts');
+  } finally {
+    mock.restoreAll();
+  }
+});
 
 test('problem names what is wrong with the protected object', () => {
   for (const value of [null, 'on', [], 3]) assert.equal(hosted.problem(value), 'must be an object');
@@ -112,6 +176,27 @@ test('a reply that fails its own check is asked again with the same prompt, twic
   await assert.rejects(hosted.hostedAsk({config: CONFIG.acceptance, charge() {}, fetchImpl: bad.fetchImpl, wait: async () => {}})(
     {role: 'examiner', phase: 'grading', schema: {}, prompt: 'p', check}), /Invalid acceptance evidence/);
   assert.equal(bad.seen.length, 3);
+});
+
+// Pure: the transport check reads only its arguments and gzips them in memory (no repository, network or clock is involved).
+// It was previously asserted only inside the filesystem-backed hosted-chunked-flow integration spec, so CI never reached it.
+test('the job-output record transport holds a record above either limit with the fix named, and other transports carry it', () => {
+  const crypto = require('node:crypto');
+  const expanded = 'x'.repeat(2 * 1024 * 1024 + 1);
+  // Under 2 MiB expanded but gzipped above 300,000 bytes: only the compressed limit can trigger.
+  const compressed = Array.from({length: 20000}, (_, i) => crypto.createHash('sha256').update(String(i)).digest('hex')).join('');
+  assert.ok(Buffer.byteLength(compressed) < 2 * 1024 * 1024 && require('node:zlib').gzipSync(compressed).length > 300000);
+  assert.doesNotThrow(() => hosted.checkTransport('job-output', 'small'));
+  assert.doesNotThrow(() => hosted.checkTransport('artifact', expanded), 'the artifact transport has no size limit');
+  assert.doesNotThrow(() => hosted.checkTransport(undefined, expanded), 'an unset transport is not checked');
+  for (const text of [expanded, compressed]) {
+    assert.throws(() => hosted.checkTransport('job-output', text), error => {
+      assert.ok(error instanceof hosted.HostedChunkedHold);
+      assert.equal(error.cause_code, 'chunked_record_transport');
+      assert.match(error.message, /Held, not failed.*record-transport to artifact/);
+      return true;
+    });
+  }
 });
 
 test('hosted chunked configuration is validated with the protected acceptance object', () => {

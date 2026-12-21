@@ -1,5 +1,7 @@
 'use strict';
 
+// Filesystem-backed integration spec (hosted-chunked-flow.int.spec.cjs): it writes the record under os.tmpdir() and reads it
+// back, so no CI unit-test command runs it. Run it with `node --test src/hosted-chunked-flow.int.spec.cjs`.
 // End to end: a synthetic pull request above 1 MB through assess and gate, with a fake hosted provider. Nothing here calls
 // the network. The attacker cases rewrite the stored record the way an altered artifact would and expect the gate to refuse.
 
