@@ -3,52 +3,41 @@
 // A signed local receipt was held with "no supplied test imports changed production code: src/acceptance-controller.cjs,
 // src/base-reconcile.cjs" although src/acceptance-controller.test.cjs and src/base-reconcile.test.cjs require them. The local
 // snapshot holds only what the local reviewer fetched; the hosted review discovers importers in the repository. Both now use the
-// same discovery. These tests run it against this repository's own layout and files.
+// same discovery. These are unit tests: the repository layout and file contents are an in-memory fixture, so nothing here reads
+// the checkout. The discovery against this repository's own files is in receipt-importers.int.spec.cjs.
 
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
-const {approvalHold, specifiersOf, resolveSpecifier, isTestPath, coveringTests} = require('./acceptance.cjs');
+const {approvalHold, specifiersOf, resolveSpecifier, isTestPath} = require('./acceptance.cjs');
 const {supplyTests} = require('./acceptance-sources.cjs');
 const {receiptHold, withDiscovery} = require('./acceptance-controller.cjs');
 
-const root = path.join(__dirname, '..');
 const HEAD = 'a'.repeat(40), BASE = 'b'.repeat(40);
-function listing(directory) {
-  return fs.readdirSync(path.join(root, directory)).filter(name => fs.statSync(path.join(root, directory, name)).isFile())
-    .map(name => ({type: 'blob', path: `${directory}/${name}`, size: fs.statSync(path.join(root, directory, name)).size}));
-}
-const tree = [...listing('src'), ...listing('test')];
-let reads = 0;
+// The layout the discovery sees: the two changed modules, the test files that import them, and two unrelated files.
+const FILES = {
+  'src/acceptance-controller.cjs': 'module.exports = {receiptHold: () => null};\n',
+  'src/base-reconcile.cjs': 'module.exports = {reconcile: () => null};\n',
+  'src/incomplete.cjs': 'module.exports = {};\n',
+  'src/acceptance-controller.test.cjs': "const {receiptHold} = require('./acceptance-controller.cjs');\n",
+  'src/base-reconcile.test.cjs': "const {reconcile} = require('./base-reconcile.cjs');\n",
+  'test/helper.cjs': 'module.exports = {};\n',
+};
+const tree = Object.entries(FILES).map(([file, content]) => ({type: 'blob', path: file, size: content.length}));
 const github = {rest: {git: {getTree: async () => ({data: {truncated: false, tree}})}, repos: {getContent: async ({path: file}) => {
-  reads++;
-  const content = fs.readFileSync(path.join(root, file), 'utf8');
+  const content = FILES[file];
+  if (content === undefined) throw Object.assign(new Error('Not Found'), {status: 404});
   return {data: {content: Buffer.from(content).toString('base64'), encoding: 'base64', size: content.length}};
 }}}};
 const repo = {owner: 'gaulatti', repo: 'clouseau'};
 
 // What the local reviewer fetched: only the changed production files at the head revision.
 function localSnapshot(changed) {
-  const sources = Object.fromEntries(changed.map((file, index) => [`head:${file}`, {path: file, ref: HEAD, kind: 'source', authority: 'untrusted', content: fs.readFileSync(path.join(root, file), 'utf8')}]));
+  const sources = Object.fromEntries(changed.map((file, index) => [`head:${file}`, {path: file, ref: HEAD, kind: 'source', authority: 'untrusted', content: FILES[file]}]));
   sources['local-request'] = {path: 'local-request', ref: 'r', kind: 'requirement', authority: 'untrusted', content: 'x'};
   return {base_sha: BASE, head_sha: HEAD, head_repository: repo, sources, paths: changed,
     files: changed.map(file => ({path: file, status: 'modified', patch: '@@ -1 +1 @@\n-a\n+b'}))};
 }
 const gates = {gates: [{name: 'test_integrity', state: 'satisfied'}, {name: 'review_completeness', state: 'satisfied'}]};
-
-test("this repository's own CommonJS tests are found as importers for a signed local receipt (the #148 hold)", async () => {
-  const changed = ['src/acceptance-controller.cjs', 'src/base-reconcile.cjs'];
-  const local = localSnapshot(changed);
-  assert.equal(approvalHold(gates, local), `no supplied test imports changed production code: ${changed.join(', ')}`, 'reproduced: the local snapshot alone holds');
-  const discovered = structuredClone(local);
-  await supplyTests({github, repo, snapshot: discovered, files: discovered.files.map(file => ({filename: file.path, status: file.status})), baseSha: BASE, headSha: HEAD});
-  assert.equal(approvalHold(gates, discovered), null, 'with the shared discovery the receipt is held by the same rule as hosted CI, and passes');
-  const covering = coveringTests(discovered);
-  for (const file of changed) assert.ok(covering[file].length > 0 && covering[file].every(test => isTestPath(test)), `${file} is covered by ${covering[file]}`);
-  assert.ok(reads < 120, `lazy and bounded: ${reads} reads`);
-  assert.equal(local.test_imports, undefined, 'the signed record itself is not altered');
-});
 
 test('an orphan production file in this layout is still held after discovery (no weaker rule)', async () => {
   const orphan = localSnapshot(['src/incomplete.cjs']);

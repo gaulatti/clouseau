@@ -1,30 +1,10 @@
 'use strict';
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
-const {CASES, prepareCase} = require('../test/acceptance-cases.cjs');
+const {CASES} = require('../test/acceptance-cases.cjs');
 const {casePassed, defectPacket, matchKnownDefect, recoverGraded, protocolFingerprint, equivalentInputs, factualReplay} = require('../test/evaluate-acceptance.cjs');
 const {fixture, finding} = require('../test/fixtures/acceptance.cjs');
 const {validateReport, digest} = require('./acceptance.cjs');
-
-test('the frozen corpus contains reasoned clean, defect, drift, excess, integrity, dismissed and missing-evidence cases', async () => {
-  assert.equal(new Set(CASES.map(item => item.name)).size, CASES.length);
-  assert.deepEqual([...new Set(CASES.map(item => item.category))].sort(), ['clean-change', 'dismissed-allegation', 'incomplete-evidence', 'known-defect', 'overengineering', 'scope-drift', 'test-integrity']);
-  for (const scenario of CASES) {
-    assert.ok(scenario.rationale && scenario.expected.length);
-    const prepared = await prepareCase(scenario);
-    const execution = JSON.parse(prepared.snapshot.sources.verification.content);
-    assert.equal(execution.runtime.exit_code, 0, scenario.name);
-    if (scenario.unavailableSource) await assert.rejects(prepared.github.rest.repos.getContent({path: scenario.unavailableSource, ref: prepared.snapshot.head_sha}), error => error.code === 'QUALIFICATION_MISSING_SOURCE' && error.path === scenario.unavailableSource);
-    if (scenario.name === 'false-allegation') assert.equal(prepared.snapshot.prior_findings[0].state, 'dismissed');
-    if (scenario.name === 'zero-body-regression') {
-      const source = Object.values(prepared.snapshot.sources).find(item => item.path === 'src/upload.js' && item.ref === prepared.snapshot.head_sha).content;
-      const accept = new Function(source.replace('export function', 'function') + '\nreturn acceptUpload;')();
-      assert.deepEqual(accept('tenant', 0, 10, () => {}), {accepted: true, bytes: 0}, 'known-defect reference is executable, not a verdict label');
-    }
-  }
-});
 
 test('qualification requires causal adjudication of the reference defect, not any blocker on the same file', () => {
   const f = fixture(); const report = f.report; const scenario = CASES.find(item => item.requiredFinding);
@@ -79,8 +59,12 @@ test('known-defect matching sends the frozen reference and literal causal findin
 });
 
 test('recorded replay binds policy and evidence and cannot masquerade as live provider judgment', () => {
-  const root = path.join(__dirname, '..');
-  const read = file => fs.readFileSync(path.join(root, file), 'utf8');
+  // An in-memory stand-in for the repository files the fingerprint binds. The real files are read by qualification.int.spec.cjs.
+  const files = {
+    'src/review-provider.cjs': '// A completed answer\nconst MODELS = {examiner: "model"};\nfunction request() {}\nmodule.exports = {};\n',
+    'test/evaluate-acceptance.cjs': 'const models = {examiner: "model"};\n',
+  };
+  const read = file => files[file] ?? `// ${file}\n`;
   const fingerprint = protocolFingerprint(read);
   assert.equal(protocolFingerprint(file => read(file) + (file === 'test/evaluate-acceptance.cjs' ? '\n// transport repair' : ''), true), protocolFingerprint(read, true));
   assert.notEqual(protocolFingerprint(file => read(file) + (file === 'src/acceptance-grading.cjs' ? '\n// review changed' : ''), true), protocolFingerprint(read, true));
