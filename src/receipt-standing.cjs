@@ -14,7 +14,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {digest} = require('./acceptance.cjs');
 const {git} = require('./local-git.cjs');
-const {screenReceipt, screenSources, MAX_RECEIPT_BYTES} = require('./local-receipt.cjs');
+const receipts = require('./local-receipt.cjs');
+const {MAX_RECEIPT_BYTES} = receipts;
 const {describe} = require('./receipt-rejection.cjs');
 const {SOURCE} = require('./central-version.cjs');
 
@@ -49,7 +50,7 @@ async function receiptStanding({directory, base, repo, pull, execute, installed}
   const config = require('./config.cjs').validateConfig(JSON.parse(git(directory, ['show', `${base}:.github/clouseau.json`])));
   if (!config.local_review) return {applicable: false};
   const reviewer = installed();
-  const screened = await screenReceipt({github: githubReader(execute), repo, engine: {...SOURCE, sha: reviewer.sha, digest: reviewer.digest},
+  const screened = await receipts.screenReceipt({github: githubReader(execute), repo, engine: {...SOURCE, sha: reviewer.sha, digest: reviewer.digest},
     pr: {number: pull.number, body: pull.body, user: {login: pull.author}, head: {sha: pull.head}, base: {sha: pull.base_sha}},
     trust: config.local_review, configDigest: digest(config), policyDigest: digest(fs.readFileSync(POLICY, 'utf8')), reviewerDigest: reviewer.digest,
     humanReview: config.local_review.human_review === 'signed'});
@@ -66,7 +67,7 @@ async function receiptStanding({directory, base, repo, pull, execute, installed}
       if (batch.length < 100) break;
     }
     let file;
-    const rejected = await screenSources({github: githubReader(execute), repo, snapshot: screened.verified.record.snapshot, config, files,
+    const rejected = await receipts.screenSources({github: githubReader(execute), repo, snapshot: screened.verified.record.snapshot, config, files,
       reviewerSha: screened.bundle.payload.reviewer_sha, pr: {number: pull.number, changed_files: pull.changed_files,
         head: {sha: pull.head, repo: {owner: {login: repo.owner}, name: repo.repo}}, base: {sha: pull.base_sha}}, note: named => {file = named;}});
     if (rejected) {

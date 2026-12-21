@@ -8,10 +8,8 @@ const path = require('node:path');
 const {git} = require('./local-git.cjs');
 const {digest} = require('./acceptance.cjs');
 const {initializeIdentity, main} = require('./local-cli.cjs');
-const crypto = require('node:crypto');
 const {refreshPull, withMarker, bindsDiff, localDiff} = require('./pr-refresh.cjs');
 const {receiptStanding, githubReader} = require('./receipt-standing.cjs');
-const {issueReceipt} = require('./local-receipt.cjs');
 
 const GITHUB = 'git@github.com:example/local-fixture.git';
 const MARKER = sha => `<!-- clouseau-local-review:v1 ${sha} -->`;

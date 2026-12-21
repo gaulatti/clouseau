@@ -1,8 +1,11 @@
 'use strict';
+// Real-Git cases moved out of the CI unit gate (src/*.test.cjs). Integration-convention file: no CI workflow runs it.
+
 // `clouseau review` with and without the base's `"review_history": "pull_request"` (docs/review-history.md), end
 // to end through runReview: the signed prior history, the local history written after the
 // review, what is said on stderr, and every gh call.
 const {test} = require('node:test');
+
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -12,11 +15,12 @@ const {digest} = require('./acceptance.cjs');
 const {MARKER} = require('./acceptance-ledger.cjs');
 const {repository} = require('../test/local-git-fixture.cjs');
 const {initializeIdentity, runReview, main} = require('./local-cli.cjs');
-
 const SLUG = 'example/local-fixture';
 const fixtureInstallation = () => ({sha: 'e'.repeat(40), digest: require('./local-version.cjs').engineDigest(), clean: true});
+
 const finding = (key, extra = {}) => ({id: key.repeat(64), kind: 'technical', blocking: false, state: 'advisory_closed',
   title: `Fictional finding ${key}`, path: 'src/handler.js', cause: `Cause ${key}.`, obligation: `Settle ${key}.`, ...extra});
+
 const ledger = (findings, number = 7) => ({id: 900, user: {login: 'github-actions[bot]', type: 'Bot'}, body: `${MARKER}\n## Clouseau\n` +
   `<!-- clouseau-state:${Buffer.from(JSON.stringify({version: 2, repository: SLUG, number, head_sha: 'a'.repeat(40), findings})).toString('base64')} -->`});
 
@@ -54,10 +58,12 @@ function gh(routes = {}) {
   };
   return {execute, calls};
 }
+
 const DISCOVERY = [`repos/${SLUG}`, `repos/${SLUG}/pulls?head=example:main&state=open&per_page=100`, `repos/${SLUG}/issues/7/comments?per_page=100&page=1`];
 
 // The local history `clouseau review` keeps for this branch, as an earlier review on another head wrote it.
 const historyFile = (state, branch = 'main') => path.join(state, 'ledgers', `${digest({repository: SLUG, branch})}.json`);
+
 function seedHistory(state, findings) {
   fs.mkdirSync(path.dirname(historyFile(state)), {recursive: true});
   fs.writeFileSync(historyFile(state), JSON.stringify({version: 1, repository: SLUG, branch: 'main', head_sha: 'c'.repeat(40), base_sha: 'c'.repeat(40),
@@ -81,6 +87,7 @@ async function review(f, {state, execute, ask = fakeHarness(), verify = () => ({
     return {result, record: JSON.parse(fs.readFileSync(result.record, 'utf8')), history: JSON.parse(fs.readFileSync(historyFile(state, branch), 'utf8')), lines};
   } finally {process.stderr.write = write;}
 }
+
 const scratch = () => fs.mkdtempSync(path.join(os.tmpdir(), 'clouseau-review-history-'));
 const LOCAL = [finding('1'), finding('2', {blocking: true, state: 'corrected'})];
 

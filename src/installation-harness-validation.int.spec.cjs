@@ -4,9 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const {fixture, harness} = require('../test/bootstrap-cli-fixture.cjs');
-const normal = require('./local-cli.cjs');
 const cli = require('./installation-cli.cjs');
-const bootstrap = require('./installation-bootstrap.cjs');
 
 test('a mistyped --harness fails naming the valid values before any attempt is recorded', () => fixture(async f => {
   const forbidden = async () => {throw new Error('Must not invoke a harness');};

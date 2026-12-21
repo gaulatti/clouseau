@@ -1,8 +1,11 @@
 'use strict';
+// Real-Git cases moved out of the CI unit gate (src/*.test.cjs). Integration-convention file: no CI workflow runs it.
+
 // A reviewer's source request in `clouseau review` that would take the evidence past its budget: the source that does not fit
 // is omitted with the hosted review's reason (acceptance-sources.cjs admitWithinBudget), and the review continues. Before,
 // the whole local review failed with "Complete review evidence exceeds the source budget".
 const {test} = require('node:test');
+
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -12,8 +15,8 @@ const {collectLocal} = require('./local-git.cjs');
 const {runReview} = require('./local-cli.cjs');
 const {digest} = require('./acceptance.cjs');
 const {BUDGET, OVER_BUDGET, evidenceSize} = require('./acceptance-sources.cjs');
-
 const LARGE = ['docs/a.txt', 'docs/b.txt', 'docs/c.txt', 'docs/d.txt'];
+
 const large = directory => {
   fs.mkdirSync(path.join(directory, 'docs'));
   for (const [index, name] of LARGE.entries()) fs.writeFileSync(path.join(directory, name), `${index}`.repeat(280000) + '\n');
