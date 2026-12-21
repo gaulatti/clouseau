@@ -5,8 +5,8 @@ application. A repository whose existing coverage is far below that can opt in t
 a different gate instead of being blocked by it:
 
 > Every line and branch the pull request **adds or modifies** must be covered,
-> and the repository-wide line and branch coverage must not fall below the base
-> revision's.
+> and the repository-wide **uncovered** line count and **uncovered** branch count
+> must not rise above the base revision's.
 
 Nothing changes for a repository that does not opt in: with the setting unset
 (or `exact`) the gate, its output and the assessment and approval wording are
@@ -131,10 +131,23 @@ mode a plan whose parts all lack branches still fails (`No branches measured`); 
 
 ## Regression rule
 
-For lines and for branches, `covered/total` of the pull request must be at least
-`covered/total` of the baseline, compared exactly with integer arithmetic. A
-failure prints both fractions, for example `(base 5/10, now 4/10)`. A
-baseline total of zero is accepted for a metric the repository does not have.
+The repository-wide ratchet counts **uncovered** lines and branches, not coverage
+percentages. For lines and for branches, separately:
+
+* uncovered = total minus covered, from the baseline `[total, covered]` and the
+  pull request's measured totals;
+* the pull request fails that metric only when its uncovered count is **greater**
+  than the base revision's uncovered count;
+* a lower covered/total ratio with the same uncovered count passes. Deleting
+  covered code therefore does not fail the ratchet by itself;
+* a decrease in one metric does not offset an increase in the other, and a
+  metric with a zero total has no uncovered count and passes.
+
+A failure prints both the fractions and the uncovered counts, for example
+`branches: repository-wide coverage fell below the base revision (base 24/40, now
+23/40) (uncovered base 16, now 17)`. When changed-line gating also fails for the
+same metric, the changed-line failure is printed first, then the ratchet failure.
+The changed-line rule itself is unchanged.
 
 ## Limits
 

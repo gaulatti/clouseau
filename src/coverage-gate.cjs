@@ -159,13 +159,67 @@ function planMain(argv, cwd) {
   return checkPlan(loadRecipe(argv[0], cwd), path.resolve(cwd, argv[1] ?? '.'));
 }
 
+// Repository-wide ratchet on the gate path, by uncovered counts (total minus covered). A metric fails only when its
+// uncovered count exceeds the base's; a lower coverage ratio with the same uncovered count passes. A metric with a zero
+// total has no uncovered lines or branches and passes against any base.
+const GATE_METRICS = ['lines', 'branches'];
+const uncoveredOf = ([total, covered]) => total - covered;
+function uncoveredRatchetFailures(baseline, totals) {
+  const failures = [];
+  for (const metric of GATE_METRICS) {
+    const base = uncoveredOf(baseline[metric]);
+    const now = uncoveredOf(totals[metric]);
+    if (now > base) {
+      failures.push(`${metric}: repository-wide coverage fell below the base revision (base ${baseline[metric][1]}/${baseline[metric][0]}, now ${totals[metric][1]}/${totals[metric][0]}) (uncovered base ${base}, now ${now})`);
+    }
+  }
+  return failures;
+}
+function enforceUncoveredRatchet(baseline, totals) {
+  const failures = uncoveredRatchetFailures(baseline, totals);
+  if (failures.length) fail(failures.join('; '));
+  return totals;
+}
+
+// Changed-line gate with the repository-wide ratchet by uncovered counts. enforceChanged runs against the base totals, so
+// its percentage comparison cannot fire here; its changed-line failures are kept byte-identical and merged per metric
+// with the ratchet failures (changed-line failure first), with the uncovered sample last.
+const CHANGED_FAILURE = new RegExp(`^(?:${GATE_METRICS.join('|')}): \\d+ changed uncovered$`);
+const SAMPLE_MARK = '; uncovered: ';
+function changedGate({detail, changed: changedLines, totals, baseline, directory}) {
+  let result;
+  let changedFailures = [];
+  let sample = '';
+  try {
+    result = changed.enforceChanged({detail, changed: changedLines, totals: baseline, baseline, directory});
+  } catch (error) {
+    // enforceChanged always appends the uncovered sample when it reports a changed-line failure, so a message without it
+    // (or with any other head) is not a changed-line failure and is rethrown unchanged.
+    const text = String(error.message);
+    const cut = text.indexOf(SAMPLE_MARK);
+    if (cut === -1) throw error;
+    const parts = text.slice(0, cut).split('; ');
+    if (!parts.every(part => CHANGED_FAILURE.test(part))) throw error;
+    changedFailures = parts;
+    sample = text.slice(cut);
+  }
+  const ratchet = uncoveredRatchetFailures(baseline, totals);
+  const failures = [];
+  for (const metric of GATE_METRICS) {
+    failures.push(...changedFailures.filter(part => part.startsWith(`${metric}: `)));
+    failures.push(...ratchet.filter(part => part.startsWith(`${metric}: `)));
+  }
+  if (failures.length) fail(failures.join('; ') + sample);
+  return result;
+}
+
 // Changed-line mode: the PR's added or modified lines and branches must be covered and the repository-wide
-// totals must not fall below `baselineFile`. `run` is the process runner used for `git diff`.
+// uncovered line and branch counts must not rise above `baselineFile`. `run` is the process runner used for `git diff`.
 function changedCheck(report, sourceDirectory, format, cwd, baseRef, baselineFile, run, options) {
   const baseline = changed.readBaseline(baselineFile);
   const detail = new Map();
   const totals = measure(report, sourceDirectory, format, cwd, detail, options);
-  return changed.enforceChanged({detail, changed: changed.changedLines(cwd, baseRef, run), totals, baseline, directory: cwd});
+  return changedGate({detail, changed: changed.changedLines(cwd, baseRef, run), totals, baseline, directory: cwd});
 }
 
 function changedPlan(parts, directory, baseRef, baselineFile, run, notes) {
@@ -173,7 +227,7 @@ function changedPlan(parts, directory, baseRef, baselineFile, run, notes) {
   const detail = new Map();
   const {totals} = measurePlan(parts, directory, detail, notes);
   const root = realPath(path.resolve(directory), '/');
-  return changed.enforceChanged({detail, changed: changed.changedLines(root, baseRef, run), totals, baseline, directory: root});
+  return changedGate({detail, changed: changed.changedLines(root, baseRef, run), totals, baseline, directory: root});
 }
 
 // Declared mode: the totals (or, for per-file minimums, each file) must reach the minimums that package.json declares at
@@ -274,4 +328,4 @@ function main(argv, {cwd, stdout, stderr}) {
   }
 }
 
-module.exports = {readReport, counters, measure, enforce, check, measurePlan, checkPlan, planMain, changedCheck, changedPlan, declaredCheck, declaredPlan, main};
+module.exports = {readReport, counters, measure, enforce, check, measurePlan, checkPlan, planMain, enforceUncoveredRatchet, changedGate, changedCheck, changedPlan, declaredCheck, declaredPlan, main};
