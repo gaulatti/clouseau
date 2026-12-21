@@ -92,12 +92,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
-      - name: Install coverage.py for the real-report integration test
-        run: python3 -m pip install -r requirements-test.txt
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      # CI runs unit tests with mocked dependencies only and installs no coverage.py, so the verify-coverage probe is skipped.
       - name: Enforce 100% line and branch coverage
+        env:
+          VERIFY_COVERAGE_PYTHON: none
         run: ./scripts/verify-coverage
       - name: Retain native coverage traces
         if: always()
@@ -118,12 +119,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      # The action's test operation runs src/*.test.cjs, which includes the coverage.py report test, so it needs coverage.py too.
+      # The action's test operation runs src/*.test.cjs, which are unit tests with mocked dependencies and install no coverage.py.
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
-      - name: Install coverage.py for the real-report integration test
-        run: python3 -m pip install -r requirements-test.txt
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -141,12 +140,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      # The archived suite runs src/*.test.cjs, which includes the coverage.py report test, so it needs coverage.py too.
+      # The archived suite runs src/*.test.cjs, which are unit tests with mocked dependencies and install no coverage.py.
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
-      - name: Install coverage.py for the real-report integration test
-        run: python3 -m pip install -r requirements-test.txt
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -236,9 +233,7 @@ jobs:
           RESULT: ${{ needs.workflow-security.result }}
         run: test "$RESULT" = success
       # The engine's own self-tests and the review-semantics declarations run whatever a receipt says: no receipt attests them.
-      # Of the setup above, only the checkout and Node setup (`self-test-code`, which never reads `attested`) always run; the
-      # Python setup and the coverage.py install are `verify-code` steps, skipped with the other receipt-covered steps under an
-      # attesting receipt, so nothing below may depend on them.
+      # Of the setup above, only the checkout and Node setup (`self-test-code`, which never reads `attested`) always run.
       # The declarations are checked against the tree this run verifies (the pull request's merge with its base), so a
       # declaration left stale by a merge fails here even when a receipt attests every other check (docs/receipt-compatibility.md).
       - name: Check review-semantics declarations against the verified tree

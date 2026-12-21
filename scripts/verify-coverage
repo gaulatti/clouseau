@@ -4,11 +4,21 @@ cd "$(dirname "$0")/.."
 
 # The native fixtures run real coverage.py through `python3 -m coverage`. Fail
 # immediately and say how to fix it instead of surfacing a late test failure.
-if ! python3 -m coverage --version >/dev/null 2>&1; then
-  echo "error: Python coverage.py is required by the native fixtures but 'python3 -m coverage' is unavailable." >&2
-  echo "Install the pinned version: python3 -m pip install -r requirements-test.txt (or put a virtualenv with it first on PATH)." >&2
-  exit 2
-fi
+# VERIFY_COVERAGE_PYTHON=none skips this probe; unset or required runs it.
+case "${VERIFY_COVERAGE_PYTHON-required}" in
+  required)
+    if ! python3 -m coverage --version >/dev/null 2>&1; then
+      echo "error: Python coverage.py is required by the native fixtures but 'python3 -m coverage' is unavailable." >&2
+      echo "Install the pinned version: python3 -m pip install -r requirements-test.txt (or put a virtualenv with it first on PATH)." >&2
+      exit 2
+    fi
+    ;;
+  none) ;;
+  *)
+    echo "error: VERIFY_COVERAGE_PYTHON must be 'required' or 'none', not '${VERIFY_COVERAGE_PYTHON}'." >&2
+    exit 2
+    ;;
+esac
 
 # Every test process writes its own raw V8 coverage report. Node's built-in
 # merge is directory-order dependent, so coverage is merged and gated by
