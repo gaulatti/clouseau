@@ -3,7 +3,6 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const cp = require('node:child_process');
 const crypto = require('node:crypto');
 const {counterSites} = require('./istanbul-source.cjs');
 
@@ -101,13 +100,33 @@ test('the opt-in path keeps compiler erasure and parses decorators as data, neve
   assert.deepEqual(counterSites('const View = () => <div/>;', '.tsx', {decorators: true}), {statements: true, branches: false});
 });
 
-test('CLI parses stdin as data and fails closed without echoing source on syntax errors', () => {
+// Runs the script as the process entry point, in this process: the module is loaded as the main module, with standard input,
+// standard output, standard error, the arguments and the exit code replaced, then everything is put back.
+function inspect(t, input) {
+  const Module = require('node:module');
   const script = path.join(__dirname, 'istanbul-source.cjs');
-  const inspect = input => cp.spawnSync(process.execPath, [script, '.js'], {input, encoding: 'utf8'});
-  const value = inspect('process.exit(99);');
+  const read = fs.readFileSync, argv = process.argv, exitCode = process.exitCode, mainModule = process.mainModule, cached = require.cache[script];
+  const out = [], err = [];
+  t.mock.method(fs, 'readFileSync', (file, ...rest) => file === 0 ? input : read.call(fs, file, ...rest));
+  t.mock.method(process.stdout, 'write', text => {out.push(text); return true;});
+  t.mock.method(process.stderr, 'write', text => {err.push(text); return true;});
+  delete require.cache[script];
+  process.argv = [process.execPath, script, '.js']; process.exitCode = undefined;
+  try {Module._load(script, null, true);} finally {
+    const status = process.exitCode ?? 0;
+    process.argv = argv; process.exitCode = exitCode; process.mainModule = mainModule;
+    if (cached) require.cache[script] = cached; else delete require.cache[script];
+    var result = {status, stdout: out.join(''), stderr: err.join('')};
+  }
+  return result;
+}
+
+test('CLI parses stdin as data and fails closed without echoing source on syntax errors', t => {
+  const value = inspect(t, 'process.exit(99);');
   assert.equal(value.status, 0);
   assert.deepEqual(JSON.parse(value.stdout), {statements: true, branches: false});
-  const invalid = inspect('const = "do-not-echo-source";');
+  t.mock.restoreAll();
+  const invalid = inspect(t, 'const = "do-not-echo-source";');
   assert.equal(invalid.status, 1);
   assert.equal(invalid.stdout, '');
   assert.equal(invalid.stderr, 'Cannot inspect native Istanbul counter sites\n');

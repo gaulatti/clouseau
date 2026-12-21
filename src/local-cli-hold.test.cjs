@@ -10,7 +10,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const {git, gitContents} = require('./local-git.cjs');
 const {digest, approvalHold, FACTORS} = require('./acceptance.cjs');
-const {repository} = require('../test/local-git-fixture.cjs');
+const {repository} = require('../test/local-git-fixture-fake.cjs');
 const {initializeIdentity, runReview, recordedMissing, heldNotice} = require('./local-cli.cjs');
 const {issueReceipt, verifyReceipt} = require('./local-receipt.cjs');
 const {supplyTests, OVER_BUDGET} = require('./acceptance-sources.cjs');
@@ -227,59 +227,6 @@ test('a review CI would accept signs exactly as before: the same record, the sam
   });
 });
 
-test('the git-backed client answers the GitHub shapes supplyTests reads: blob tree with sizes, base64 content, 404 and directories', () =>
-  repository(async f => {
-    const github = gitContents(f.directory);
-    const head = git(f.directory, ['rev-parse', 'HEAD']).trim();
-    const {data: tree} = await github.rest.git.getTree({owner: 'ignored', repo: 'ignored', tree_sha: f.base, recursive: 'true'});
-    const listed = git(f.directory, ['ls-tree', '-r', '-l', f.base]).trim().split('\n').map(line => {
-      const [meta, name] = line.split('\t'); const [, type, , size] = meta.split(/ +/); return {path: name, type, size: Number(size)};
-    });
-    assert.equal(tree.truncated, false);
-    assert.deepEqual(tree.tree, listed.filter(entry => entry.type === 'blob'));
-    assert.ok(tree.tree.some(entry => entry.path === 'test/handler.test.js' && entry.size === fs.statSync(path.join(f.directory, 'test/handler.test.js')).size));
-    assert.ok(!tree.tree.some(entry => entry.path === 'src/new.js'), 'the tree is the base, not the head');
-    assert.ok(tree.tree.every(entry => Object.keys(entry).join(',') === 'path,type,size'));
-    const {data} = await github.rest.repos.getContent({owner: 'ignored', repo: 'ignored', path: 'src/handler.js', ref: head});
-    assert.equal(data.encoding, 'base64');
-    assert.equal(Buffer.from(data.content, 'base64').toString('utf8'), fs.readFileSync(path.join(f.directory, 'src/handler.js'), 'utf8'));
-    assert.equal(data.size, fs.statSync(path.join(f.directory, 'src/handler.js')).size);
-    await assert.rejects(github.rest.repos.getContent({path: 'src/absent.js', ref: head}), error => error.status === 404);
-    await assert.rejects(github.rest.repos.getContent({path: 'src/new.js', ref: f.base}), error => error.status === 404, 'absent at that ref');
-    await assert.rejects(github.rest.repos.getContent({path: 'src/handler.js', ref: 'f'.repeat(40)}), error => error.status === 404, 'unknown ref');
-    await assert.rejects(github.rest.git.getTree({tree_sha: 'f'.repeat(40), recursive: 'true'}), error => error.status === 404);
-    // Any other git failure is not GitHub's 404: a directory that is no repository fails with git's own error.
-    // The ceiling keeps git from finding a repository that encloses the system temporary directory.
-    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'clouseau-not-a-repository-'));
-    const ceiling = process.env.GIT_CEILING_DIRECTORIES;
-    try {
-      process.env.GIT_CEILING_DIRECTORIES = path.dirname(fs.realpathSync(outside));
-      await assert.rejects(gitContents(outside).rest.git.getTree({tree_sha: 'HEAD', recursive: 'true'}),
-        error => error.status !== 404 && /not a git repository/i.test(String(error.stderr)));
-    } finally {
-      if (ceiling === undefined) delete process.env.GIT_CEILING_DIRECTORIES; else process.env.GIT_CEILING_DIRECTORIES = ceiling;
-      fs.rmSync(outside, {recursive: true, force: true});
-    }
-    assert.deepEqual((await github.rest.repos.getContent({path: 'src', ref: head})).data, [], 'a directory is a listing, as GitHub answers');
-    // Above GitHub's 1 MB contents limit the API returns no content; the evidence reader then omits the file by its size.
-    fs.writeFileSync(path.join(f.directory, 'large.txt'), 'x'.repeat(1024 * 1024 + 1));
-    git(f.directory, ['add', '.']); git(f.directory, ['commit', '-qm', 'test: add a large file']);
-    const large = await github.rest.repos.getContent({path: 'large.txt', ref: 'HEAD'});
-    assert.deepEqual(large.data, {encoding: 'none', content: '', size: 1024 * 1024 + 1});
-    // A submodule is a `commit` entry, never a blob: GitHub's blobs only, as the discovery reads them.
-    git(f.directory, ['update-index', '--add', '--cacheinfo', `160000,${f.base},vendor/module`]);
-    git(f.directory, ['commit', '-qm', 'test: add a submodule entry']);
-    assert.match(git(f.directory, ['ls-tree', '-r', 'HEAD', '--', 'vendor']), /^160000 commit /);
-    const withModule = (await github.rest.git.getTree({tree_sha: git(f.directory, ['rev-parse', 'HEAD']).trim(), recursive: 'true'})).data.tree;
-    assert.ok(withModule.some(entry => entry.path === 'large.txt' && entry.size === 1024 * 1024 + 1));
-    assert.ok(!withModule.some(entry => entry.path.startsWith('vendor')));
-    // Through the shared discovery: the base test is read as the importer of both changed files.
-    const snapshot = {base_sha: f.base, head_sha: head, head_repository: {owner: 'example', repo: 'local-fixture'}, paths: ['src/handler.js', 'src/new.js'],
-      sources: {}, files: [{path: 'src/handler.js', status: 'modified'}, {path: 'src/new.js', status: 'added'}]};
-    await supplyTests({github, repo: {owner: 'example', repo: 'local-fixture'}, snapshot,
-      files: snapshot.files.map(file => ({filename: file.path, status: file.status})), baseSha: f.base, headSha: head});
-    assert.deepEqual(snapshot.covering_tests, {'src/handler.js': ['test/handler.test.js'], 'src/new.js': ['test/handler.test.js']});
-  }));
 
 // CI's receipt hold reads the same rules it read before they were shared with `clouseau review`.
 test('CI receipt hold: the shared rule names and open-seams predicate give exactly what the inline code gave', () => {

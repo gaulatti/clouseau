@@ -5,7 +5,7 @@
 // receipt whose accepted recipe carries the key are in acceptance-controller-ledger-matrix.test.cjs.
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const cp = require('node:child_process');
+const {withFakeGit, sh: gitInMemory} = require('../test/fake-git.cjs');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -40,12 +40,12 @@ test('readLocalConfig and the coverage plan accept review_history only as "pull_
   assert.throws(() => readLocalConfig({...v2, reviewhistory: 'pull_request'}), /Invalid local-only Clouseau coverage configuration/);
 });
 
-const sh = (cwd, ...argv) => cp.execFileSync(argv[0], argv.slice(1), {cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']});
+const sh = gitInMemory;
 const istanbul = (source, hits) => ({[source]: {path: source,
   statementMap: {0: {start: {line: 1, column: 0}, end: {line: 1, column: 9}}, 1: {start: {line: 2, column: 0}, end: {line: 2, column: 9}}},
   s: {0: 1, 1: hits}, branchMap: {0: {loc: {start: {line: 2}}, locations: [{start: {line: 2}}, {start: {line: 2}}]}}, b: {0: [1, hits]}}});
 
-test('every coverage-gate subcommand that reads a recipe gives the same answer with and without review_history, and runs no gh', () => silentGh(() => {
+test('every coverage-gate subcommand that reads a recipe gives the same answer with and without review_history, and runs no gh', () => silentGh(() => withFakeGit(() => {
   const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'clouseau-history-gate-')));
   try {
     sh(directory, 'git', 'init', '-q', '-b', 'main'); sh(directory, 'git', 'config', 'user.email', 'a@example.test'); sh(directory, 'git', 'config', 'user.name', 'A');
@@ -74,7 +74,7 @@ test('every coverage-gate subcommand that reads a recipe gives the same answer w
     assert.equal(plain[4].status, 0, plain[4].err);
     assert.deepEqual(commands('keyed.json').map(run), plain);
   } finally {fs.rmSync(directory, {recursive: true, force: true});}
-}));
+})));
 
 test('the installation readers accept review_history and act exactly as without it: candidate configuration, review and check', async () => {
   const outcomes = [];
@@ -125,7 +125,7 @@ test('verification attestation binds the accepted recipe by digest only: a recip
 
 test('the review_history key is read by exactly one engine module besides the configuration readers', () => {
   const root = path.join(__dirname, '..');
-  const mentions = fs.readdirSync(path.join(root, 'src')).filter(name => name.endsWith('.cjs') && !name.endsWith('.test.cjs'))
+  const mentions = fs.readdirSync(path.join(root, 'src')).filter(name => name.endsWith('.cjs') && !name.endsWith('.test.cjs') && !name.endsWith('.int.spec.cjs'))
     .filter(name => fs.readFileSync(path.join(root, 'src', name), 'utf8').includes('review_history'));
   // incomplete.cjs only names the key in the receipt_history_changed notice; review-history.cjs only in its messages.
   assert.deepEqual(mentions.sort(), ['coverage-plan.cjs', 'incomplete.cjs', 'local-cli.cjs', 'local-git.cjs', 'review-history.cjs']);

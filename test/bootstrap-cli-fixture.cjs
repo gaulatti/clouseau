@@ -1,7 +1,7 @@
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
-const {fixture: core} = require('./bootstrap-fixture.cjs');
+const {fixture: fakeCore, realFixture: realCore} = require('./bootstrap-fixture.cjs');
 const {git} = require('../src/local-git.cjs');
 const {digest} = require('../src/acceptance.cjs');
 const bootstrap = require('../src/installation-bootstrap.cjs');
@@ -27,7 +27,9 @@ function harness(negative = false, {engineSource = false} = {}) {
   return ask;
 }
 
-async function fixture(run, options = {}) {
+// `fixture` runs on the in-memory git and processes of the unit fixture; `realFixture` on real git and processes, for the
+// integration specs (*.int.spec.cjs).
+async function fixture(run, options = {}, core = fakeCore) {
   return core(async f => {
     f.manifestFile = path.join(f.temporary, 'manifest.json');
     f.requestFile = path.join(f.temporary, 'requirement.txt');
@@ -98,4 +100,6 @@ async function fixture(run, options = {}) {
   }, options);
 }
 
-module.exports = {fixture, harness};
+const realFixture = (run, options = {}) => fixture(run, options, realCore);
+
+module.exports = {fixture, realFixture, harness};

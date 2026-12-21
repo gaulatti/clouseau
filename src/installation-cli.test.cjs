@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const cp = require('node:child_process');
 const {fixture, harness} = require('../test/bootstrap-cli-fixture.cjs');
+const {answering, artifactRemote} = require('../test/artifact-remote.cjs');
 const {git} = require('./local-git.cjs');
 const {digest} = require('./acceptance.cjs');
 const normal = require('./local-cli.cjs');
@@ -312,13 +313,13 @@ test('installation publication validates authority before delegating the source-
 }));
 
 test('default artifact publication writes a separate local bare-repository tag without changing the reviewed source', () => fixture(async f => {
+  // Publication runs on the in-memory artifact remote (test/artifact-remote.cjs); the real bare-repository push is checked by
+  // src/installation-cli.int.spec.cjs.
   const result = await cli.runReview(f.reviewArgs, f.reviewRuntime);
-  const bare = path.join(f.temporary, 'artifacts.git');
-  git(f.temporary, ['init', '-q', '--bare', bare]);
-  git(f.directory, ['remote', 'set-url', '--push', 'origin', bare]);
-  const published = await cli.main(['installation-publish', '--directory', f.directory, '--receipt', result.receipt], f.reviewRuntime);
+  const remote = artifactRemote();
+  const published = await answering(remote.answer, () => cli.main(['installation-publish', '--directory', f.directory, '--receipt', result.receipt], f.reviewRuntime));
   assert.match(published.artifact_commit, /^[a-f0-9]{40}$/);
-  assert.equal(JSON.parse(git(bare, ['show', `${published.artifact_commit}:clouseau-review.json`])).payload.record.snapshot.head_sha, f.head);
+  assert.equal(JSON.parse(remote.file(published.artifact_commit, 'clouseau-review.json')).payload.record.snapshot.head_sha, f.head);
   assert.equal(git(f.directory, ['rev-parse', 'HEAD']).trim(), f.head);
   assert.equal(git(f.directory, ['status', '--porcelain']), '');
 }));

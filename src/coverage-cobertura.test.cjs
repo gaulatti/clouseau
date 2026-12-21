@@ -4,13 +4,14 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const cp = require('node:child_process');
 const gate = require('./coverage-gate.cjs');
 const adapter = require('./coverage-cobertura.cjs');
 const {coverageParts} = require('./coverage-plan.cjs');
 const {readLocalConfig} = require('./local-git.cjs');
 const {validPartShape} = require('./coverage-util.cjs');
 const {scopeFor} = require('./coverage-scope.cjs');
+// Verification commands are answered in-process (test/fake-process.cjs): this unit file starts no child process.
+require('../test/fake-process.cjs').fakeProcesses();
 const {candidates} = require('./coverage-istanbul.cjs');
 const declared = require('./coverage-declared.cjs');
 
@@ -188,11 +189,16 @@ test('Cobertura source suffixes are opt-in and validated without enabling v1 or 
   assert.doesNotThrow(() => declared.requirePerFile({per_file: true}, 'cobertura'));
 }));
 
-test('real CLI and v2 plans read XML as text and enforce exact counts end to end', () => tree(directory => {
+test('CLI entry and v2 plans read XML as text and enforce exact counts end to end', () => tree(directory => {
   fs.writeFileSync(path.join(directory, 'full.xml'), load());
   fs.writeFileSync(path.join(directory, 'partial.xml'), load('partial'));
   fs.writeFileSync(path.join(directory, 'recipe.json'), JSON.stringify(recipe([part])));
-  const cli = (...args) => cp.spawnSync(process.execPath, [path.join(__dirname, '../bin/coverage-gate.cjs'), ...args], {cwd: directory, encoding: 'utf8'});
+  // The entry point's own `main`, in process, with the same arguments, directory and output channels the bin script passes it.
+  const cli = (...args) => {
+    let stdout = '', stderr = '';
+    const status = gate.main(args, {cwd: directory, stdout: text => {stdout += text;}, stderr: text => {stderr += text;}});
+    return {status, stdout, stderr};
+  };
   assert.deepEqual(gate.checkPlan([part], directory).totals, full);
   assert.deepEqual(gate.measurePlan([{...part, source_suffixes: ['.cs']}], directory, new Map()).totals, full);
   assert.throws(() => gate.checkPlan([{...part, report: 'partial.xml'}], directory), /uncovered lines/);

@@ -78,7 +78,7 @@ test('only a well-formed declaration added under its digest name is left out; an
 });
 
 test('end to end: verifySources keeps a re-declared receipt only under binding "diff", and the bytes of anything else still count', async () => {
-  const {repository} = require('../test/local-git-fixture.cjs');
+  const {repository} = require('../test/local-git-fixture-fake.cjs');
   const {git, collectLocal} = require('./local-git.cjs');
   await repository(async f => {
     fs.mkdirSync(path.join(f.directory, 'compat/declarations'), {recursive: true});

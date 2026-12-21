@@ -1,4 +1,6 @@
 'use strict';
+// Integration test (not a unit test): it builds a real bare origin, clones, an ssh shim and real git, so CI never runs
+// it. The same refresh paths are unit-tested with a scripted git in pr-refresh.test.cjs.
 // Refresh's `updated` push (protected local_review.binding: "diff") in a repository that carries compatibility declarations
 // (docs/receipt-compatibility.md): a declaration made stale by the merge is re-pinned in the same push when that is the whole
 // repair, every other finding refuses before the push, and a repository without the tooling behaves as before.
@@ -25,7 +27,7 @@ const declarations = (directory, revision) => {
   return listed.trim().split('\n').filter(Boolean);
 };
 
-// A pull request fixture as in pr-refresh-binding.test.cjs (a bare "GitHub" origin, a working clone on the feature branch and
+// A pull request fixture as in pr-refresh-binding.int.spec.cjs (a bare "GitHub" origin, a working clone on the feature branch and
 // a second clone that moves main), shaped like Clouseau's own repository when `engine` is set: the semantic roots, a folded
 // statement and manifest, and no declarations on main. `feature` makes the pull request's commits in the working clone.
 async function pullRepository(run, {engine = true, files = {}, feature = () => {}} = {}) {

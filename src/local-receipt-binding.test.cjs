@@ -15,7 +15,7 @@ const path = require('node:path');
 
 test('binding "diff": the live lockfile summary must equal the signed one whatever revision it names, and a substituted summary is still rejected', async () => {
   const fs = require('node:fs'); const path = require('node:path');
-  const {repository} = require('../test/local-git-fixture.cjs');
+  const {repository} = require('../test/local-git-fixture-fake.cjs');
   const {git, collectLocal} = require('./local-git.cjs');
   const lockfixture = require('../test/fixtures/lockfiles.cjs');
   await repository(async f => {

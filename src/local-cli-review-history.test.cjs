@@ -10,7 +10,7 @@ const path = require('node:path');
 const {git} = require('./local-git.cjs');
 const {digest} = require('./acceptance.cjs');
 const {MARKER} = require('./acceptance-ledger.cjs');
-const {repository} = require('../test/local-git-fixture.cjs');
+const {repository} = require('../test/local-git-fixture-fake.cjs');
 const {initializeIdentity, runReview, main} = require('./local-cli.cjs');
 
 const SLUG = 'example/local-fixture';

@@ -2,10 +2,7 @@
 
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const cp = require('node:child_process');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
+const {unifiedDiff} = require('../test/fake-git.cjs');
 const {patchOf} = require('./acceptance.cjs');
 const {MARGIN, SegmentError, escaped, chunks, piecesOf, segmentCosts, segmentView} = require('./file-segments.cjs');
 
@@ -22,19 +19,8 @@ function changeOf({name = 'a.txt', base = null, head = null, patch, status, stor
   return {snapshot: {sources, files: [file], paths: [name]}, file};
 }
 
-// The real `git diff` of two texts, so the segments are tested on genuine unified diffs.
-function diffOf(base, head, name = 'a.txt') {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'segments-'));
-  try {
-    const run = args => cp.spawnSync('git', ['-C', directory, ...args], {encoding: 'utf8', maxBuffer: 1 << 28});
-    run(['init', '-q']); run(['config', 'user.email', 'a@b']); run(['config', 'user.name', 'n']);
-    if (base !== null) {fs.writeFileSync(path.join(directory, name), base); run(['add', '.']); run(['commit', '-q', '-m', 'base']);} else run(['commit', '-q', '--allow-empty', '-m', 'base']);
-    const baseSha = run(['rev-parse', 'HEAD']).stdout.trim();
-    if (head !== null) fs.writeFileSync(path.join(directory, name), head); else fs.rmSync(path.join(directory, name));
-    run(['add', '-A']); run(['commit', '-q', '-m', 'head']);
-    return run(['diff', '--no-ext-diff', '--no-textconv', baseSha, 'HEAD']).stdout;
-  } finally {fs.rmSync(directory, {recursive: true, force: true});}
-}
+// The unified diff of two texts as `git diff` prints it, built in memory: the segments are tested on genuine unified diff text.
+const diffOf = unifiedDiff;
 
 const rowsOf = patch => patch.split('\n').filter(line => /^[+-]/.test(line) && !/^(\+\+\+|---) /.test(line));
 

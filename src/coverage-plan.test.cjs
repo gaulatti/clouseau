@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {coverageParts} = require('./coverage-plan.cjs');
 const {readLocalConfig, collectLocal, git} = require('./local-git.cjs');
-const {repository} = require('../test/local-git-fixture.cjs');
+const {repository} = require('../test/local-git-fixture-fake.cjs');
 
 const part = (root = 'src', report = 'coverage.json', format = 'istanbul') =>
   ({format, report, source_directory: root});

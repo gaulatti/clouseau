@@ -13,7 +13,8 @@ const {issueReceipt} = require('../src/local-receipt.cjs');
 
 const NOW = 10_000_000;
 
-async function fixture(run, {nativePython = false, centralSource = false, engineSource = false, localExtra = {}} = {}) {
+// The real-git fixture, for the integration specs (installation-native.int.spec.cjs).
+async function realFixture(run, {nativePython = false, centralSource = false, engineSource = false, localExtra = {}} = {}) {
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'clouseau-bootstrap-fixture-'));
   const directory = path.join(temporary, 'repository');
   const state = path.join(temporary, 'runner');
@@ -126,4 +127,11 @@ async function fixture(run, {nativePython = false, centralSource = false, engine
   } finally {fs.rmSync(temporary, {recursive: true, force: true});}
 }
 
-module.exports = {fixture, NOW};
+// The unit-test fixture: the same repository on the in-memory git of test/fake-git.cjs, with every verification command
+// answered in-process by test/fake-process.cjs, so a unit test starts no process and builds no real repository.
+function fixture(run, options) {
+  const restore = require('./fake-process.cjs').fakeProcesses();
+  return Promise.resolve().then(() => require('./fake-git.cjs').withFakeGit(() => realFixture(run, options))).finally(restore);
+}
+
+module.exports = {fixture, realFixture, NOW};

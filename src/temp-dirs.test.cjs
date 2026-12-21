@@ -5,7 +5,6 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const {spawn} = require('node:child_process');
 const temp = require('./temp-dirs.cjs');
 const attestation = require('./verification-attestation.cjs');
 const {digest} = require('./acceptance.cjs');
@@ -108,41 +107,45 @@ test('sweepStale ignores an unreadable temp directory and entries it cannot remo
   assert.equal(fs.existsSync(stuck), true);
 });
 
-// A real process creates a directory in the temp directory and a base checkout directory in the work directory, then ends the stated way.
-function lifecycle(t, ending) {
+// A fresh copy of the module (its installed-handler state is private to the copy) with `process.on` and `process.exit`
+// recorded instead of registered, so the exit and signal handlers run in this process without ending it.
+function lifecycle(t) {
   const root = scratch(t);
   const home = scratch(t);
   const work = path.join(home, '.local/share/clouseau/work');
-  const script = `const temp = require(${JSON.stringify(path.join(__dirname, 'temp-dirs.cjs'))});
-    require('node:fs').writeFileSync(temp.create('clouseau-harness-') + '/f', 'x');
-    require('node:fs').writeFileSync(temp.create('clouseau-base-', temp.workDirectory()) + '/f', 'x'); ${ending}`;
-  const child = spawn(process.execPath, ['-e', script], {env: {...process.env, TMPDIR: root, HOME: home}, stdio: 'ignore'});
-  return new Promise(resolve => child.on('close', () => resolve({left: [...fs.readdirSync(root), ...fs.readdirSync(work)]})));
+  const handlers = {}, exits = [];
+  t.mock.method(process, 'on', (event, handler) => {handlers[event] = handler; return process;});
+  t.mock.method(process, 'exit', code => {exits.push(code);});
+  t.mock.method(os, 'tmpdir', () => root);
+  t.mock.method(os, 'homedir', () => home);
+  const filename = require.resolve('./temp-dirs.cjs');
+  const saved = require.cache[filename];
+  delete require.cache[filename];
+  t.after(() => {require.cache[filename] = saved;});
+  const fresh = require('./temp-dirs.cjs');
+  fresh.create('clouseau-harness-'); fresh.create('clouseau-base-', fresh.workDirectory());
+  fresh.create('clouseau-harness-');
+  return {handlers, exits, left: () => [...fs.readdirSync(root), ...fs.readdirSync(work)], root, work};
 }
 
-test('a process that returns, exits or throws leaves no directory behind', async t => {
-  for (const ending of ['', 'process.exit(3);', 'throw new Error("boom");']) {
-    const result = await lifecycle(t, ending);
-    assert.deepEqual(result.left, [], `ending ${JSON.stringify(ending)}`);
-  }
+test('a process that returns, exits or throws leaves no directory behind', t => {
+  const f = lifecycle(t);
+  assert.equal(f.left().length, 3);
+  assert.deepEqual(Object.keys(f.handlers).sort(), ['SIGHUP', 'SIGINT', 'SIGTERM', 'exit']);
+  f.handlers.exit();
+  assert.deepEqual(f.left(), []);
+  assert.deepEqual(f.exits, []);
 });
 
 test('SIGINT, SIGTERM and SIGHUP remove the directories and end the process with the conventional status', async t => {
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
-    const root = scratch(t);
-    const home = scratch(t);
-    const work = path.join(home, '.local/share/clouseau/work');
-    const script = `const temp = require(${JSON.stringify(path.join(__dirname, 'temp-dirs.cjs'))});
-      temp.create('clouseau-harness-'); temp.create('clouseau-base-', temp.workDirectory()); console.log('ready'); setInterval(() => {}, 1000);`;
-    const child = spawn(process.execPath, ['-e', script], {env: {...process.env, TMPDIR: root, HOME: home}, stdio: ['ignore', 'pipe', 'ignore']});
-    const ended = new Promise(resolve => child.on('close', (code, by) => resolve({code, by})));
-    await new Promise(resolve => child.stdout.once('data', resolve));
-    assert.equal(fs.readdirSync(root).length, 1);
-    assert.equal(fs.readdirSync(work).length, 1);
-    child.kill(signal);
-    assert.deepEqual(await ended, {code: 128 + os.constants.signals[signal], by: null}, signal);
-    assert.deepEqual(fs.readdirSync(root), [], signal);
-    assert.deepEqual(fs.readdirSync(work), [], signal);
+    await t.test(signal, sub => {
+      const f = lifecycle(sub);
+      assert.equal(f.left().length, 3);
+      f.handlers[signal]();
+      assert.deepEqual(f.exits, [128 + os.constants.signals[signal]]);
+      assert.deepEqual(f.left(), []);
+    });
   }
 });
 

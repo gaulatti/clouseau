@@ -216,6 +216,12 @@ test('even a trusted signer cannot submit incomplete execution, altered review b
     return copy;
   };
   assert.throws(() => verifyReceipt(reSign(p => {p.expires_at = p.issued_at + 172801;}), f.expected), /expired/);
+  // An expiry that is not a time at all (not an integer, or outside the Date range) is refused with no displayable instant.
+  for (const expires of ['never', 9e12]) {
+    assert.throws(() => verifyReceipt(reSign(p => {p.expires_at = expires;}), f.expected), error => {
+      assert.match(error.message, /expired/); assert.equal(error.detail?.expires, undefined); return true;
+    });
+  }
   assert.throws(() => verifyReceipt(reSign(p => {p.nonce = 'weak';}), f.expected), /challenge/);
   assert.throws(() => verifyReceipt(reSign(p => {p.record.result.decision = 'owner_decision'; p.record_digest = digest(p.record);}), f.expected), /calculated/);
 });
@@ -271,7 +277,7 @@ test('historical bootstrap evidence is verified from the fixed public repository
 
 test('CI recomputes the derived lockfile summary from the exact base and head bytes; any substitution is rejected', async () => {
   const fs = require('node:fs'); const path = require('node:path');
-  const {repository} = require('../test/local-git-fixture.cjs');
+  const {repository} = require('../test/local-git-fixture-fake.cjs');
   const {git, collectLocal} = require('./local-git.cjs');
   const lockfixture = require('../test/fixtures/lockfiles.cjs');
   await repository(async f => {

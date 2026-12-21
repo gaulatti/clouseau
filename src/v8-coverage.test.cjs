@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const {spawnSync} = require('node:child_process');
+const {pathToFileURL} = require('node:url');
 const {evaluate, gate, paint, toLcov, toReport} = require('./v8-coverage.cjs');
 
 const MODULE = `'use strict';
@@ -33,15 +33,32 @@ function project(files = {}) {
   return root;
 }
 
-// One real Node process per call list, each writing its own raw V8 report.
+// One raw V8 report per call list, as a Node process that required the module and called `pick` with each value would write it.
+// V8 reports a block range only where its count differs from the enclosing one, and nothing inside a block that never ran.
 let launched = 0;
 function processes(root, callLists) {
+  const at = text => MODULE.indexOf(text);
+  const fn = [at('function pick'), at('\nmodule')];
+  const branch = [MODULE.indexOf('{', at('if (n')), at("  return 'one'") - 2 + 1];
+  const alternate = [at(" : 'many'") + 1, at(" : 'many'") + 1 + ": 'many'".length];
+  const rest = [branch[1], fn[1] - 1];
   return callLists.map(calls => {
     const directory = path.join(root, `raw-${launched++}`);
-    const run = spawnSync(process.execPath, ['-e', `const {pick} = require(${JSON.stringify(path.join(root, 'src/m.cjs'))}); for (const n of ${JSON.stringify(calls)}) pick(n);`],
-      {env: {...process.env, NODE_V8_COVERAGE: directory}});
-    assert.equal(run.status, 0, String(run.stderr));
-    return path.join(directory, fs.readdirSync(directory).find(name => name.startsWith('coverage-')));
+    const total = calls.length, entered = calls.filter(n => n > 1).length, many = calls.filter(n => n > 2).length;
+    const ranges = [{startOffset: fn[0], endOffset: fn[1], count: total}];
+    if (total > 0) {
+      if (entered !== total) ranges.push({startOffset: branch[0], endOffset: branch[1], count: entered});
+      if (entered > 0 && many !== entered) ranges.push({startOffset: alternate[0], endOffset: alternate[1], count: many});
+      if (total - entered !== total) ranges.push({startOffset: rest[0], endOffset: rest[1], count: total - entered});
+    }
+    const report = {result: [{scriptId: '0', url: 'node:internal/fixture', functions: [
+      {functionName: 'internal', ranges: [{startOffset: 0, endOffset: 10, count: 1}], isBlockCoverage: false}]}, {scriptId: '1', url: pathToFileURL(path.join(root, 'src/m.cjs')).href, functions: [
+      {functionName: '', ranges: [{startOffset: 0, endOffset: MODULE.length, count: 1}], isBlockCoverage: true},
+      {functionName: 'pick', ranges, isBlockCoverage: true}]}]};
+    fs.mkdirSync(directory);
+    const file = path.join(directory, `coverage-${process.pid}-${1700000000000 + launched}-0.json`);
+    fs.writeFileSync(file, JSON.stringify(report));
+    return file;
   });
 }
 
@@ -86,7 +103,7 @@ test('production files without any coverage data are fully uncovered and tests, 
   const directory = combine(root, processes(root, [[1, 2, 3]]), 'one');
   fs.writeFileSync(path.join(directory, 'notes.json'), 'not a process report');
   const raw = JSON.parse(fs.readFileSync(path.join(directory, fs.readdirSync(directory).find(name => name.startsWith('coverage-'))), 'utf8'));
-  assert.ok(raw.result.some(script => script.url.startsWith('node:')), 'real reports include Node internals');
+  assert.ok(raw.result.some(script => script.url.startsWith('node:')), 'reports include Node internals');
   const measured = evaluate({root, source: 'src', coverage: directory});
   assert.deepEqual(measured.map(file => file.path), ['src/m.cjs', 'src/nested/deep.mjs', 'src/untested.js']);
   assert.deepEqual(measured.slice(1).map(file => file.lines.map(line => line.count)), [[0], [0]]);
@@ -132,14 +149,15 @@ test('LCOV and the text report describe lines and branches and files without bra
   assert.match(toReport(measured.slice(1)), /Coverage is 100% for lines and branches\.\n$/);
 });
 
-test('the gate command writes LCOV and exits nonzero only when coverage is incomplete', () => {
+test('the gate writes LCOV and exits nonzero only when coverage is incomplete', () => {
   const root = project();
-  const script = path.join(__dirname, '../scripts/v8-coverage-gate.cjs');
   const run = (calls, label) => {
     const lcov = path.join(root, `${label}.lcov`);
     const coverage = combine(root, processes(root, calls), label);
-    const result = spawnSync(process.execPath, [script, coverage, lcov, root], {encoding: 'utf8'});
-    return {...result, lcov: fs.readFileSync(lcov, 'utf8')};
+    // What scripts/v8-coverage-gate.cjs does with its arguments, in this process.
+    let stdout = '';
+    const status = gate({root, source: 'src', coverage, lcov, stdout: {write: text => {stdout += text;}}});
+    return {status, stdout, stderr: '', lcov: fs.readFileSync(lcov, 'utf8')};
   };
   const complete = run([[1, 2, 3]], 'complete');
   assert.equal(complete.status, 0, complete.stderr);

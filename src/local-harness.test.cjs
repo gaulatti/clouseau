@@ -1,4 +1,6 @@
 'use strict';
+// Unit tests of the native harness adapters. The process transport runs on a scripted child_process.spawn (`scriptedSpawn`), so
+// no process starts; the same cases against real child processes are in local-harness.int.spec.cjs, which CI never runs.
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -6,7 +8,42 @@ const {digest} = require('./acceptance.cjs');
 const {fixture} = require('../test/fixtures/acceptance.cjs');
 const {schemas} = require('./acceptance-schema.cjs');
 const {refresh} = require('./acceptance-sources.cjs');
+const cp = require('node:child_process');
+const {EventEmitter} = require('node:events');
+const {PassThrough, Writable} = require('node:stream');
 const {boundedTail, compactSchema, invoke, askHarness} = require('./local-harness.cjs');
+
+// A scripted stand-in for child_process.spawn. `programs[program](io, input)` plays the child once its stdin is closed: io.out and
+// io.err write the streams and io.exit(code) ends both and closes with that code. A program marked `rejectsInput` exits
+// without reading its stdin, so every write to it fails with EPIPE, as with a real child. An absent program emits ENOENT as
+// spawn does. kill() closes the child with its signal.
+function scriptedSpawn(t, programs) {
+  const spawned = [];
+  t.mock.method(cp, 'spawn', (program, args, options) => {
+    spawned.push({program, args, options});
+    const child = new EventEmitter();
+    child.stdout = new PassThrough(); child.stderr = new PassThrough();
+    let closed = false; let input = '';
+    const close = (code, signal) => {if (!closed) {closed = true; child.emit('close', code, signal);}};
+    child.kill = signal => {setImmediate(() => close(null, signal)); return true;};
+    const play = programs[program];
+    const rejects = Boolean(play && play.rejectsInput);
+    child.stdin = new Writable({write: (chunk, encoding, callback) => {
+      if (rejects) return callback(Object.assign(new Error('write EPIPE'), {code: 'EPIPE'}));
+      input += chunk; callback();
+    }});
+    child.stdin.on('error', () => {spawned.at(-1).stdinRejected = true;});
+    const io = {
+      out: (bytes, callback) => child.stdout.write(bytes, callback), err: text => child.stderr.write(text),
+      exit: code => {let open = 2; for (const stream of [child.stdout, child.stderr]) {stream.on('end', () => {if (!--open) close(code, null);}); stream.end(); stream.resume();}}};
+    if (!play) {
+      setImmediate(() => child.emit('error', Object.assign(new Error(`spawn ${program} ENOENT`), {code: 'ENOENT', errno: -2, syscall: `spawn ${program}`, path: program})));
+    } else if (rejects) setImmediate(() => play(io, input));
+    else child.stdin.on('finish', () => setImmediate(() => play(io, input)));
+    return child;
+  });
+  return spawned;
+}
 
 // The documented strict structured-output rules: every `$ref` stands alone, every object is closed with all of
 // its properties required, and only the supported composition keywords appear.
@@ -66,29 +103,44 @@ test('native output schema shares repeated choices without weakening proof ID co
   assert.deepEqual(schema.properties.a, choice);
 });
 
-test('native harness process transport captures results and bounds failures without exposing stderr', async () => {
-  assert.equal(await invoke(process.execPath, ['-e', 'process.stdin.pipe(process.stdout)'], {input: 'fixture'}), 'fixture');
-  await assert.rejects(invoke(process.execPath, ['-e', 'process.stderr.write("fictional-sensitive-diagnostic");process.exit(3)'],
-    {input: ''}), error => error.message.includes('(3)') && !error.message.includes('fictional-sensitive-diagnostic') &&
-      error.harnessDiagnostic.stderr === 'fictional-sensitive-diagnostic' && error.harnessDiagnostic.exit_code === 3);
-  await assert.rejects(invoke('/nonexistent-clouseau-harness', [], {input: ''}), /ENOENT/);
-  await assert.rejects(invoke(process.execPath, ['-e', 'setTimeout(()=>{},10000)'], {input: '', timeoutMs: 20}), error =>
-    error.message.includes('failed') && error.harnessDiagnostic.controller_kill_reasons.includes('native_timeout') &&
-      error.harnessDiagnostic.timeout_ms === 20);
-  await assert.rejects(invoke(process.execPath, ['-e', 'process.stdout.write("x".repeat(1000));setTimeout(()=>{},10000)'],
-    {input: '', maxBytes: 10}), error => error.message.includes('failed') &&
-      error.harnessDiagnostic.controller_kill_reasons.includes('native_output_limit') &&
-      error.harnessDiagnostic.stdout_characters > 10 && error.harnessDiagnostic.max_characters === 10);
-  assert.equal(await invoke('/usr/bin/true', [], {input: 'x'.repeat(1000000)}), '');
+test('bounded tails drop only a leading low surrogate', () => {
+  assert.equal(boundedTail('abcdef', 3), 'def');
+  assert.equal(boundedTail('a💡b', 2), 'b');
+  assert.equal(boundedTail('💡b', 3), '💡b');
 });
 
-test('failed native stdout is retained privately with bounded tails, full counts and digest', async () => {
+test('native harness process transport captures results and bounds failures without exposing stderr (scripted spawn)', async t => {
+  const echo = (io, input) => {io.out(input); io.exit(0);};
+  const silentExit = io => io.exit(0);
+  silentExit.rejectsInput = true;
+  const spawned = scriptedSpawn(t, {
+    echo, silentExit,
+    failing: io => {io.err('fictional-sensitive-diagnostic'); io.exit(3);},
+    hanging: () => {},
+    flooding: io => io.out('x'.repeat(1000))});
+  assert.equal(await invoke('echo', ['-'], {input: 'fixture', cwd: '/fictional'}), 'fixture');
+  assert.deepEqual(spawned[0], {program: 'echo', args: ['-'], options: {input: 'fixture', cwd: '/fictional', stdio: ['pipe', 'pipe', 'pipe']}});
+  await assert.rejects(invoke('failing', [], {input: ''}), error => error.message.includes('(3)') && !error.message.includes('fictional-sensitive-diagnostic') &&
+    error.harnessDiagnostic.stderr === 'fictional-sensitive-diagnostic' && error.harnessDiagnostic.exit_code === 3 && error.harnessDiagnostic.signal === null);
+  await assert.rejects(invoke('/nonexistent-clouseau-harness', [], {input: ''}), /ENOENT/);
+  await assert.rejects(invoke('hanging', [], {input: '', timeoutMs: 20}), error =>
+    error.message.includes('failed') && error.harnessDiagnostic.controller_kill_reasons.includes('native_timeout') &&
+      error.harnessDiagnostic.timeout_ms === 20 && error.harnessDiagnostic.signal === 'SIGKILL');
+  await assert.rejects(invoke('flooding', [], {input: '', maxBytes: 10}), error => error.message.includes('failed') &&
+    error.harnessDiagnostic.controller_kill_reasons.includes('native_output_limit') &&
+    error.harnessDiagnostic.stdout_characters > 10 && error.harnessDiagnostic.max_characters === 10);
+  // A child that exits without reading a large prompt rejects the write; the transport ignores that and reports the exit.
+  assert.equal(await invoke('silentExit', [], {input: 'x'.repeat(1000000)}), '');
+  assert.equal(spawned.at(-1).stdinRejected, true);
+});
+
+test('failed native stdout is retained privately with bounded tails, full counts and digest (scripted spawn)', async t => {
   const stdout = 'fictional-private-output-'.repeat(150) + JSON.stringify({type: 'result', subtype: 'fictional-error', is_error: true});
   const stderr = 'fictional-private-stderr-'.repeat(150);
-  await assert.rejects(invoke(process.execPath, ['-e',
-    `process.stdout.write(${JSON.stringify(stdout)}, () => process.stderr.write(${JSON.stringify(stderr)}, () => process.exit(1)))`],
-  {input: ''}), error => {
+  scriptedSpawn(t, {harness: io => {io.out(stdout); io.err(stderr); io.exit(1);}});
+  await assert.rejects(invoke('harness', [], {input: ''}), error => {
     const diagnostic = error.harnessDiagnostic;
+    assert.equal(diagnostic.program, 'harness');
     assert.equal(diagnostic.stdout_tail, stdout.slice(-2000));
     assert.equal(diagnostic.stderr, stderr.slice(-2000));
     assert.equal(diagnostic.stdout_characters, stdout.length);
@@ -104,12 +156,11 @@ test('failed native stdout is retained privately with bounded tails, full counts
   });
 });
 
-test('failed non-ASCII output keeps whole code points in bounded tails and distinct byte counts', async () => {
+test('failed non-ASCII output keeps whole code points in bounded tails and distinct byte counts (scripted spawn)', async t => {
   const stdout = 'x' + '💡'.repeat(1500) + 'العربية';
   const stderr = '💡'.repeat(1500);
-  await assert.rejects(invoke(process.execPath, ['-e',
-    `process.stdout.write(${JSON.stringify(stdout)}, () => process.stderr.write(${JSON.stringify(stderr)}, () => process.exit(1)))`],
-  {input: ''}), error => {
+  scriptedSpawn(t, {harness: io => {io.out(stdout); io.err(stderr); io.exit(1);}});
+  await assert.rejects(invoke('harness', [], {input: ''}), error => {
     const diagnostic = error.harnessDiagnostic;
     assert.ok(diagnostic.stdout_tail.length <= 2000 && diagnostic.stderr.length <= 2000);
     for (const tail of [diagnostic.stdout_tail, diagnostic.stderr]) {
@@ -124,17 +175,16 @@ test('failed non-ASCII output keeps whole code points in bounded tails and disti
   });
 });
 
-test('bounded tails drop only a leading low surrogate', () => {
-  assert.equal(boundedTail('abcdef', 3), 'def');
-  assert.equal(boundedTail('a💡b', 2), 'b');
-  assert.equal(boundedTail('💡b', 3), '💡b');
-});
-
-test('native transport preserves UTF-8 characters split across process writes', async () => {
+test('native transport preserves UTF-8 characters split across process writes (scripted spawn)', async t => {
   const text = 'fictional 💡 العربية';
-  const script = `const bytes=Buffer.from(${JSON.stringify(text)}); let index=0;
-    function next(){if(index<bytes.length) process.stdout.write(bytes.subarray(index,index+1),()=>{index++;setTimeout(next,5);});} next();`;
-  assert.equal(await invoke(process.execPath, ['-e', script], {input: ''}), text);
+  // One byte per write, each a separate stream chunk, so multi-byte characters arrive split.
+  scriptedSpawn(t, {harness: io => {
+    const bytes = Buffer.from(text);
+    let index = 0;
+    const next = () => {if (index < bytes.length) io.out(bytes.subarray(index, ++index), () => setImmediate(next)); else io.exit(0);};
+    next();
+  }});
+  assert.equal(await invoke('harness', [], {input: ''}), text);
 });
 
 test('an oversized Codex prompt stops before invoking the transport without truncating evidence', async () => {

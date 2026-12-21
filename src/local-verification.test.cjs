@@ -5,7 +5,6 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const cp = require('node:child_process');
 const {executeVerification} = require('./local-cli.cjs');
 const {digest} = require('./acceptance.cjs');
 
@@ -23,19 +22,22 @@ function fixture(run, {branchless = false} = {}) {
     branchMap: branchless ? {} : {0: {type: 'if', line: 1, loc: location, locations: [location, location]}},
     b: branchless ? {} : {0: hits}}});
   const config = {version: 1, base_branch: 'main', readme: 'README.md', repository_policy: 'AGENTS.md',
-    verification: [[process.execPath, '-e', 'process.stdout.write("verification completed\\n")']],
+    verification: [['node', 'verification-fixture']],
     coverage: {format: 'istanbul', report: 'coverage.json', source_directory: 'src'}};
   const filename = path.join(directory, 'coverage.json');
-  try {return run({directory, config, filename, report, source});}
+  // Verification commands never start a process: the injected runner stands in for spawnSync and applies each command's effect.
+  const fake = () => ({status: 0, stdout: 'verification completed\n', stderr: ''});
+  try {return run({directory, config, filename, report, source, run: fake});}
   finally {fs.rmSync(directory, {recursive: true, force: true});}
 }
 
 test('partial native counters and a coverage command exit remain separate honest evidence', () => fixture(f => {
   const native = f.report([1, 0]);
-  const code = `require('node:assert').equal(require('./src/handler')('news'), 'news');` +
-    `require('node:fs').writeFileSync('coverage.json', ${JSON.stringify(JSON.stringify(native))});` +
-    `console.log('Fixture counters contain one unhit branch'); process.exitCode = 1;`;
-  const result = executeVerification({...f, config: {...f.config, verification: [[process.execPath, '-e', code]]}});
+  const run = () => {
+    fs.writeFileSync(f.filename, JSON.stringify(native));
+    return {status: 1, stdout: 'Fixture counters contain one unhit branch\n', stderr: ''};
+  };
+  const result = executeVerification({...f, run});
   assert.equal(result.verification_status, 'failed');
   assert.equal(result.commands[0].exit_code, 1);
   assert.match(result.commands[0].stdout, /one unhit branch/);
@@ -48,8 +50,8 @@ test('partial native counters and a coverage command exit remain separate honest
 
 test('a genuine assertion failure is preserved and cannot be relabeled a coverage-only failure', () => fixture(f => {
   fs.writeFileSync(f.filename, JSON.stringify(f.report([1, 0])));
-  const verification = [[process.execPath, '-e', "require('node:assert').equal(require('./src/handler')('news'), 'wrong')"]];
-  const result = executeVerification({...f, config: {...f.config, verification}});
+  const run = () => ({status: 1, stdout: '', stderr: "AssertionError [ERR_ASSERTION]: Expected values to be strictly equal: 'news' !== 'wrong'\n"});
+  const result = executeVerification({...f, run});
   assert.equal(result.verification_status, 'failed');
   assert.equal(result.commands[0].exit_code, 1);
   assert.match(result.commands[0].stderr, /AssertionError/);
@@ -69,8 +71,8 @@ test('an unchanged pre-existing passing report is not presented as this run cove
 
 test('regenerated native data has observed freshness while a genuine branchless source stays exact', () => fixture(f => {
   const native = JSON.stringify(f.report());
-  const verification = [[process.execPath, '-e', `require('node:fs').writeFileSync('coverage.json', ${JSON.stringify(native)})`]];
-  const result = executeVerification({...f, config: {...f.config, verification}});
+  const run = () => {fs.writeFileSync(f.filename, native); return {status: 0, stdout: '', stderr: ''};};
+  const result = executeVerification({...f, run});
   assert.deepEqual(result.exact_coverage, {lines: [1, 1], branches: [0, 0]});
   assert.equal(result.coverage.status, 'exact');
   assert.equal(result.coverage.artifact_freshness, 'observed_current_run');
@@ -79,9 +81,9 @@ test('regenerated native data has observed freshness while a genuine branchless 
 
 test('a regenerated LCOV report is measured exactly, as the repository recipe produces it', () => fixture(f => {
   const lcov = 'TN:\nSF:src/handler.js\nDA:1,1\nLF:1\nLH:1\nBRDA:1,0,0,1\nBRDA:1,1,0,1\nBRF:2\nBRH:2\nend_of_record\n';
-  const verification = [[process.execPath, '-e', `require('node:fs').writeFileSync('node.lcov', ${JSON.stringify(lcov)})`]];
-  const config = {...f.config, verification, coverage: {format: 'lcov', report: 'node.lcov', source_directory: 'src'}};
-  const result = executeVerification({...f, config});
+  const run = () => {fs.writeFileSync(path.join(f.directory, 'node.lcov'), lcov); return {status: 0, stdout: '', stderr: ''};};
+  const config = {...f.config, coverage: {format: 'lcov', report: 'node.lcov', source_directory: 'src'}};
+  const result = executeVerification({...f, config, run});
   assert.equal(result.verification_status, 'passed');
   assert.deepEqual(result.exact_coverage, {lines: [1, 1], branches: [2, 2]});
   assert.equal(result.coverage.status, 'exact');
@@ -129,13 +131,13 @@ test('coverage symlinks outside the checkout and directory artifacts are never r
 
 test('spawn failures and interrupted commands are explicit failures while remaining verification still executes', () => fixture(f => {
   fs.writeFileSync(f.filename, JSON.stringify(f.report()));
-  const verification = [['throw-fixture'], ['error-fixture'], ['no-result-fixture'], ['signal-fixture'], [process.execPath, '-e', 'console.log("last check ran")']];
+  const verification = [['throw-fixture'], ['error-fixture'], ['no-result-fixture'], ['signal-fixture'], ['last-fixture']];
   const run = (program, argv, settings) => {
     if (program === 'throw-fixture') throw Object.assign(new Error('fixture spawn throw'), {code: 'EACCES'});
     if (program === 'error-fixture') return {status: null, error: new Error('fixture spawn error')};
     if (program === 'no-result-fixture') return undefined;
     if (program === 'signal-fixture') return {status: null, signal: 'SIGTERM', stderr: 'fixture process interrupted'};
-    return cp.spawnSync(program, argv, settings);
+    return {status: 0, stdout: 'last check ran\n', stderr: ''};
   };
   const result = executeVerification({...f, config: {...f.config, verification}, run});
   assert.equal(result.verification_status, 'failed');
@@ -167,16 +169,21 @@ test('unreadable, ambiguous and empty native reports yield unavailable coverage 
 test('additional checks cannot replace or even rewrite the accepted report after native measurement', () => {
   for (const kind of ['changed', 'same-bytes']) fixture(f => {
     fs.writeFileSync(f.filename, JSON.stringify(f.report()));
-    const code = kind === 'changed' ? 'require("node:fs").appendFileSync("coverage.json", " "); process.exitCode=7' :
-      'const fs=require("node:fs");fs.writeFileSync("coverage.json",fs.readFileSync("coverage.json"));fs.utimesSync("coverage.json",new Date(),new Date(Date.now()+1000))';
-    assert.throws(() => executeVerification({...f, additional: [[process.execPath, '-e', code]]}), /changed accepted coverage artifacts/);
+    // The additional check rewrites the accepted report: appending a byte, or the same bytes with a later modification time.
+    const run = program => {
+      if (program !== 'additional-fixture') return {status: 0, stdout: '', stderr: ''};
+      if (kind === 'changed') {fs.appendFileSync(f.filename, ' '); return {status: 7, stdout: '', stderr: ''};}
+      fs.writeFileSync(f.filename, fs.readFileSync(f.filename)); fs.utimesSync(f.filename, new Date(), new Date(Date.now() + 1000));
+      return {status: 0, stdout: '', stderr: ''};
+    };
+    assert.throws(() => executeVerification({...f, run, additional: [['additional-fixture']]}), /changed accepted coverage artifacts/);
   });
 });
 
 test('private signing material in process output never becomes review evidence', () => fixture(f => {
   const marker = '-----BEGIN PRIVATE KEY-----\nfictional non-key fixture\n-----END PRIVATE KEY-----';
-  const verification = [[process.execPath, '-e', `console.log(${JSON.stringify(marker)})`]];
-  assert.throws(() => executeVerification({...f, config: {...f.config, verification}}), error =>
+  const run = () => ({status: 0, stdout: marker + '\n', stderr: ''});
+  assert.throws(() => executeVerification({...f, run}), error =>
     /Private signing material/.test(error.message) && !error.message.includes('fictional non-key fixture'));
 }));
 
@@ -203,8 +210,13 @@ test('normal verification inherits only the existing safe local environment boun
   process.env.CLOUSEAU_FIXTURE_VISIBLE = 'preserved-nonsecret-fixture';
   try {
     fs.writeFileSync(f.filename, JSON.stringify(f.report()));
-    const verification = [[process.execPath, '-e', 'const a=require("node:assert/strict");a.equal(process.env.CLOUSEAU_FIXTURE_PROVIDER_KEY,undefined);a.equal(process.env.CLOUSEAU_FIXTURE_VISIBLE,"preserved-nonsecret-fixture");a.ok(process.env.PATH);console.log("credential boundary preserved")']];
-    const result = executeVerification({...f, config: {...f.config, verification}});
+    const run = (program, argv, settings) => {
+      assert.equal(settings.env.CLOUSEAU_FIXTURE_PROVIDER_KEY, undefined);
+      assert.equal(settings.env.CLOUSEAU_FIXTURE_VISIBLE, 'preserved-nonsecret-fixture');
+      assert.ok(settings.env.PATH);
+      return {status: 0, stdout: 'credential boundary preserved\n', stderr: ''};
+    };
+    const result = executeVerification({...f, run});
     assert.equal(result.verification_status, 'passed');
     assert.match(result.commands[0].stdout, /credential boundary preserved/);
     assert.equal(JSON.stringify(result).includes('fixture-only-must-not-enter-model-evidence'), false);

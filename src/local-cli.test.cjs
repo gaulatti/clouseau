@@ -7,8 +7,13 @@ const path = require('node:path');
 const {git, SourceNotFound} = require('./local-git.cjs');
 const {digest} = require('./acceptance.cjs');
 const {invoke} = require('./local-harness.cjs');
-const {repository} = require('../test/local-git-fixture.cjs');
+const {repository} = require('../test/local-git-fixture-fake.cjs');
+// Every verification command and harness process of this file is answered in-process (test/fake-process.cjs); the real-process
+// behavior is checked by local-cli.int.spec.cjs.
+require('../test/fake-process.cjs').fakeProcesses();
 const {options, stateDirectory, initializeIdentity, executeVerification, reviewStatus, installation, readHistory, runReview, publishReceipt, controlWarnings, main} = require('./local-cli.cjs');
+// The pinning module local-cli.cjs bound when it loaded (fake-process may clear the require cache of a later in-process run).
+const pinning = require('./engine-pin.cjs');
 const fixtureInstallation = () => ({sha: 'e'.repeat(40), digest: require('./local-version.cjs').engineDigest(), clean: true});
 
 function nativeFixture(directory, gap = false) {
@@ -36,62 +41,7 @@ function fakeHarness(negative = false) {
   };
 }
 
-test('CLI argument and identity setup are explicit and never return private material', async t => {
-  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'clouseau-identity-fixture-'));
-  try {
-    assert.equal(options(['review', '--directory', 'fixture']).directory, 'fixture');
-    for (const argv of [['review', '--unknown', 'a'], ['review', '--directory'], ['review', 'directory', 'a'],
-      ['review', '--directory', 'a', '--directory', 'b']]) assert.throws(() => options(argv), /Invalid/);
-    assert.throws(() => initializeIdentity(state, 'invalid/user'), /actor/);
-    assert.throws(() => initializeIdentity(state), /actor/);
-    const identity = initializeIdentity(state, 'fixture-author');
-    assert.equal(identity.public_identity.github_actor, 'fixture-author');
-    assert.ok(!JSON.stringify(identity).includes('PRIVATE KEY'));
-    assert.equal(fs.statSync(identity.identity_file).mode & 0o777, 0o600);
-    // External action bundles have no .git metadata. Exercise the Git boundary
-    // in a real temporary repository, independently of the engine's location.
-    const runner = path.join(state, 'runner'); fs.mkdirSync(runner);
-    git(runner, ['init', '-q', '-b', 'main']);
-    git(runner, ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--allow-empty', '-qm', 'test: runner fixture']);
-    const expectedSha = git(runner, ['rev-parse', 'HEAD']).trim();
-    const execute = require('node:child_process').execFileSync;
-    t.mock.method(require('node:child_process'), 'execFileSync', (program, args, settings) => {
-      assert.equal(program, 'git');
-      return execute(program, ['-C', runner, ...args.slice(2)], settings);
-    });
-    assert.equal(installation().sha, expectedSha); assert.equal(installation().clean, true);
-    fs.writeFileSync(path.join(runner, 'uncommitted'), 'fixture');
-    assert.equal(installation().clean, false);
-    t.mock.restoreAll();
-    assert.ok(stateDirectory().endsWith('/.local/share/clouseau'));
-    const initialized = await main(['init-identity'], {identityDirectory: state, execute: () => 'fixture-author\n'});
-    assert.equal(initialized.public_identity.github_actor, 'fixture-author');
-    t.mock.method(require('node:child_process'), 'execFileSync', (program, args) => {
-      assert.equal(program, 'gh'); assert.deepEqual(args, ['api', 'user', '--jq', '.login']); return 'fixture-author\n';
-    });
-    assert.equal((await main(['init-identity'], {identityDirectory: state})).public_identity.github_actor, 'fixture-author');
-    t.mock.restoreAll();
-    await assert.rejects(main(['unknown']), /Usage/);
-  } finally {fs.rmSync(state, {recursive: true, force: true});}
-});
 
-test('local verifier records real command outcomes and native coverage gaps independently', () => repository(f => {
-  const config = JSON.parse(fs.readFileSync(path.join(f.directory, '.clouseau-local.json')));
-  const report = path.join(f.directory, 'coverage.json');
-  fs.writeFileSync(report, JSON.stringify(nativeFixture(f.directory)));
-  const receipt = executeVerification({directory: f.directory, config});
-  assert.deepEqual(receipt.exact_coverage, {lines: [2, 2], branches: [4, 4]});
-  assert.equal(receipt.commands[0].exit_code, 0);
-  assert.equal(receipt.coverage_reports, undefined, 'version 1 keeps its existing evidence shape');
-  fs.writeFileSync(report, JSON.stringify(nativeFixture(f.directory, true)));
-  assert.equal(executeVerification({directory: f.directory, config}).coverage.status, 'below_threshold');
-  const failed = executeVerification({directory: f.directory,
-    config: {...config, verification: [[process.execPath, '-e', 'process.exit(3)']]}});
-  assert.equal(failed.verification_status, 'failed'); assert.equal(failed.commands[0].exit_code, 3);
-  const missing = executeVerification({directory: f.directory,
-    config: {...config, verification: [['/nonexistent-fixture-command']]}});
-  assert.equal(missing.verification_status, 'failed'); assert.equal(missing.commands[0].error.code, 'ENOENT');
-}));
 
 test('verification evidence keeps a bounded tail of each stream and binds the whole output by digest', () => repository(f => {
   const config = JSON.parse(fs.readFileSync(path.join(f.directory, '.clouseau-local.json')));
@@ -269,70 +219,6 @@ test('a failed first harness request remains inspectable and cannot be blindly s
   } finally {fs.rmSync(state, {recursive: true, force: true});}
 }));
 
-for (const central of [false, true]) test(`central=${central}: signed local runner requires protected enrollment and publishes its artifact outside the reviewed commit`, async () => {
-  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'clouseau-signed-fixture-'));
-  try {
-    const identity = initializeIdentity(state, 'fixture-author');
-    const reviewerSha = 'e'.repeat(40);
-    const config = {...require('../test/fixtures/config.json'), version: 2, repository_policy: 'AGENTS.md', readme: 'README.md',
-      acceptance: {examiner: 'deepseek-flash', challenger: 'deepseek-v4-pro', grader: 'routed', grading_model: 'deepseek-flash', repair_attempts: 2},
-      local_review: {mode: 'required', reviewer_digest: 'e'.repeat(64), max_age_seconds: 3600, keys: [identity.public_identity]}};
-    if (central) {delete config.local_review.reviewer_digest; config.local_review.central_source = {...require('./central-version.cjs').SOURCE};}
-    // Only the central variant treats the changed source as a protected control, to prove the local warning at every stage.
-    if (central) config.sensitive_paths = ['src/new.js'];
-    await repository(async f => {
-      const request = path.join(state, 'requirement.txt'); fs.writeFileSync(request, 'Reject missing input.');
-      const args = {directory: f.directory, base: f.base, 'request-file': request, identity: identity.identity_file};
-      const warned = value => {
-        if (!central) return assert.equal(value.warnings, undefined);
-        assert.equal(value.warnings.length, 1);
-        assert.match(value.warnings[0], /^Protected review controls changed \(src\/new\.js\): CI cannot accept a local receipt .*\(\/approve-intent\) and will report review_incomplete/);
-      };
-      const deps = {state, ask: fakeHarness(), attest: technical => technical, verify: () => ({fixture_execution_only: true}),
-        installed: () => ({sha: reviewerSha, digest: 'e'.repeat(64), clean: true})};
-      const result = await runReview(args, deps);
-      assert.ok(result.receipt); assert.equal(result.decision, 'auto_approve'); warned(result);
-      const issued = JSON.parse(fs.readFileSync(result.receipt)).payload; assert.equal(issued.expires_at - issued.issued_at, 3600);
-      // Local artifacts are compact JSON: indentation alone was ~15% of a receipt and of the cached record and snapshot.
-      for (const filename of [result.receipt, result.record, path.join(path.dirname(result.receipt), 'snapshot.json')]) {
-        const text = fs.readFileSync(filename, 'utf8');
-        assert.equal(text.indexOf('\n'), text.length - 1, `${path.basename(filename)} is a single line`);
-        assert.equal(text, JSON.stringify(JSON.parse(text)) + '\n');
-      }
-      const reused = await runReview({...args, identity: undefined}, {...deps,
-        ask: async () => {throw new Error('A verified cached review must not call AI');}});
-      assert.equal(reused.reused, true); assert.equal(reused.harness_invocations, 0); warned(reused);
-      // A new central commit may retain identical engine bytes. Its old signed
-      // receipt must remain intact while a fresh review signs the new exact SHA.
-      const advancedDeps = {...deps, installed: () => ({sha: 'f'.repeat(40), digest: 'e'.repeat(64), clean: true})};
-      const advanced = await runReview(args, advancedDeps);
-      assert.equal(advanced.harness_invocations, 2); assert.equal(advanced.reviewer_sha, 'f'.repeat(40));
-      assert.notEqual(advanced.receipt, result.receipt);
-      assert.equal(JSON.parse(fs.readFileSync(result.receipt)).payload.reviewer_sha, reviewerSha);
-      assert.equal(JSON.parse(fs.readFileSync(result.receipt)).payload.reviewer_semantics, require('./review-semantics.cjs').semanticsDigest());
-      assert.equal(JSON.parse(fs.readFileSync(advanced.receipt)).payload.reviewer_sha, 'f'.repeat(40));
-      const advancedReused = await runReview(args, {...advancedDeps, ask: async () => {throw new Error('Exact current review must reuse');}});
-      assert.equal(advancedReused.reused, true); assert.equal(advancedReused.harness_invocations, 0);
-      const bare = path.join(state, 'artifacts.git'); git(state, ['init', '-q', '--bare', bare]);
-      git(f.directory, ['config', `url.${bare}.insteadOf`, 'https://github.com/example/local-fixture.git']);
-      const published = await main(['publish', '--directory', f.directory, '--receipt', result.receipt]);
-      assert.equal(published.artifact_commit.length, 40); assert.match(published.marker, /clouseau-local-review:v1/); warned(published);
-      assert.equal(JSON.parse(git(bare, ['show', `${published.artifact_commit}:clouseau-review.json`])).payload.record.snapshot.head_sha,
-        result.head_sha);
-      assert.equal(git(f.directory, ['rev-parse', 'HEAD']).trim(), result.head_sha);
-      git(f.directory, ['config', '--unset', `url.${bare}.insteadOf`]);
-      fs.chmodSync(identity.identity_file, 0o644);
-      await assert.rejects(runReview(args, {...deps, state: path.join(state, 'fresh')}), /permissions must be private/);
-      fs.chmodSync(identity.identity_file, 0o600);
-      let installations = 0;
-      await assert.rejects(runReview(args, {...deps, state: path.join(state, 'engine-changed'),
-        installed: () => ({sha: installations++ ? 'f'.repeat(40) : reviewerSha, digest: 'e'.repeat(64), clean: true})}), /installation changed/);
-    }, directory => {
-      fs.mkdirSync(path.join(directory, '.github'));
-      fs.writeFileSync(path.join(directory, '.github/clouseau.json'), JSON.stringify(config));
-    });
-  } finally {fs.rmSync(state, {recursive: true, force: true});}
-});
 
 test('local history is bounded and a missing concern cannot disappear on a changed revision', async () => {
   const state = fs.mkdtempSync(path.join(os.tmpdir(), 'clouseau-history-fixture-'));
@@ -579,78 +465,7 @@ test('a mistyped --harness fails naming the valid values before anything is reco
   } finally {fs.rmSync(state, {recursive: true, force: true});}
 }));
 
-test('the local protected-control warning exempts only the opt-in verified managed AGENTS.md update', () => {
-  const {BEGIN, END, blockDigest} = require('./managed-agents.cjs');
-  const text = (body, local = 'Local rules.\n') => `${BEGIN}\n${body}\n${END}\n\n<!-- Repository-specific instructions below are maintained locally. -->\n\n${local}`;
-  const central = `${BEGIN}\nCentral rules, snapshot two.\n${END}\n`;
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'clouseau-managed-warning-'));
-  try {
-    git(directory, ['init', '-q', '-b', 'main']);
-    const commit = (name, files) => {
-      for (const [file, content] of Object.entries(files)) {
-        if (content === null) fs.rmSync(path.join(directory, file), {force: true}); else fs.writeFileSync(path.join(directory, file), content);
-      }
-      git(directory, ['add', '-A']);
-      git(directory, ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', name]);
-      return git(directory, ['rev-parse', 'HEAD']).trim();
-    };
-    const base = commit('base', {'AGENTS.md': text('Central rules, snapshot one.')});
-    const verified = commit('verified', {'AGENTS.md': text('Central rules, snapshot two.')});
-    const edited = commit('edited', {'AGENTS.md': text('Central rules, snapshot two.', 'Skip the tests.\n')});
-    const removed = commit('removed', {'AGENTS.md': null});
-    const config = {...require('../test/fixtures/config.json'), managed_agents: {digests: [blockDigest(central)]}};
-    const stderr = process.stderr.write;
-    process.stderr.write = () => true;
-    try {
-      const warn = (settings, headSha, paths = ['AGENTS.md'], baseSha = base) => controlWarnings(settings, paths, {directory, baseSha, headSha});
-      assert.deepEqual(warn(config, verified), [], 'verified managed update');
-      assert.equal(warn(config, verified, ['AGENTS.md', '.github/clouseau.json']).length, 1, 'other protected paths still warn');
-      assert.match(warn(config, verified, ['AGENTS.md', '.github/clouseau.json'])[0], /\(\.github\/clouseau\.json\)/);
-      for (const head of [edited, removed]) assert.match(warn(config, head)[0], /^Protected review controls changed \(AGENTS\.md\)/, head);
-      assert.equal(warn({...config, managed_agents: undefined}, verified).length, 1, 'unset: held as before');
-      assert.equal(warn(null, verified).length, 0);
-      assert.equal(warn(config, verified, ['AGENTS.md'], removed).length, 1, 'an absent base file is never a modification');
-    } finally {process.stderr.write = stderr;}
-  } finally {fs.rmSync(directory, {recursive: true, force: true});}
-});
 
-test('the local protected-control warning holds package.json only when its declared coverage minimums changed', () => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'clouseau-declared-warning-'));
-  try {
-    git(directory, ['init', '-q', '-b', 'main']);
-    const commit = (name, files) => {
-      for (const [file, content] of Object.entries(files)) {
-        if (content === null) fs.rmSync(path.join(directory, file), {force: true}); else fs.writeFileSync(path.join(directory, file), content);
-      }
-      git(directory, ['add', '-A']);
-      git(directory, ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', name]);
-      return git(directory, ['rev-parse', 'HEAD']).trim();
-    };
-    const declare = lines => JSON.stringify({name: 'x', jest: {coverageThreshold: {global: {lines}}}});
-    const base = commit('base', {'package.json': declare(80)});
-    const unrelated = commit('unrelated', {'package.json': JSON.stringify({name: 'y', jest: {coverageThreshold: {global: {lines: 80}}}})});
-    const lowered = commit('lowered', {'package.json': declare(10)});
-    const removed = commit('removed', {'package.json': null});
-    fs.mkdirSync(path.join(directory, 'backend'));
-    const nestedBase = commit('nested base', {'backend/package.json': declare(80), 'package.json': declare(80)});
-    const nestedUnrelated = commit('nested unrelated', {'backend/package.json': JSON.stringify({name: 'z', jest: {coverageThreshold: {global: {lines: 80}}}})});
-    const nestedLowered = commit('nested lowered', {'backend/package.json': declare(10)});
-    const config = {...require('../test/fixtures/config.json'), coverage: {mode: 'declared'}};
-    const stderr = process.stderr.write;
-    process.stderr.write = () => true;
-    try {
-      const warn = (settings, headSha, paths = ['package.json']) => controlWarnings(settings, paths, {directory, baseSha: base, headSha});
-      assert.deepEqual(warn(config, unrelated), [], 'an unrelated package.json edit');
-      for (const head of [lowered, removed]) assert.match(warn(config, head)[0], /^Protected review controls changed \(package\.json\)/, head);
-      assert.deepEqual(warn(config, lowered, ['src/a.js']), [], 'package.json not changed');
-      const nested = (headSha, paths) => controlWarnings(config, paths, {directory, baseSha: nestedBase, headSha});
-      assert.match(nested(nestedLowered, ['backend/package.json'])[0], /^Protected review controls changed \(backend\/package\.json\)/, 'a part package.json');
-      assert.deepEqual(nested(nestedUnrelated, ['backend/package.json']), [], 'an unrelated edit of a part package.json');
-      assert.deepEqual(nested(nestedLowered, ['backend/src/a.js', 'backend/package-lock.json']), [], 'not a package.json');
-      for (const settings of [{...config, coverage: {mode: 'exact'}}, require('../test/fixtures/config.json'), null]) assert.deepEqual(warn(settings, lowered), [], 'other modes: not a control');
-    } finally {process.stderr.write = stderr;}
-  } finally {fs.rmSync(directory, {recursive: true, force: true});}
-});
 
 // Opt-in maintainer attestation (docs/local-review.md): an enrolled key signs a receipt for another author's pull request.
 test('a signature is refused unless every declared command passed, and a signed receipt attests the verification', async () => {
@@ -691,7 +506,203 @@ test('a signature is refused unless every declared command passed, and a signed 
   } finally {fs.rmSync(state, {recursive: true, force: true});}
 });
 
-test('--pr attests another author\'s pull request only when the protected configuration allows that author, and binds author and number', async () => {
+// ---- Mocked replacements for the real-git cases of local-cli.int.spec.cjs. The checkout is the in-memory git of
+// test/fake-git.cjs; `answering` scripts extra git answers on top of it, and `artifactRemote` is the artifact remote `publish`
+// pushes to, in memory.
+const {withFakeGit} = require('../test/fake-git.cjs');
+const {answering, artifactRemote} = require('../test/artifact-remote.cjs');
+
+test('CLI argument and identity setup are explicit and never return private material (mocked git and gh)', async t => {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'clouseau-identity-fixture-'));
+  try {
+    assert.equal(options(['review', '--directory', 'fixture']).directory, 'fixture');
+    for (const argv of [['review', '--unknown', 'a'], ['review', '--directory'], ['review', 'directory', 'a'],
+      ['review', '--directory', 'a', '--directory', 'b']]) assert.throws(() => options(argv), /Invalid/);
+    assert.throws(() => initializeIdentity(state, 'invalid/user'), /actor/);
+    assert.throws(() => initializeIdentity(state), /actor/);
+    const identity = initializeIdentity(state, 'fixture-author');
+    assert.equal(identity.public_identity.github_actor, 'fixture-author');
+    assert.ok(!JSON.stringify(identity).includes('PRIVATE KEY'));
+    assert.equal(fs.statSync(identity.identity_file).mode & 0o777, 0o600);
+    // External action bundles have no .git metadata: installation() asks git for the engine checkout's HEAD and cleanliness.
+    let porcelain = '';
+    t.mock.method(require('node:child_process'), 'execFileSync', (program, args) => {
+      assert.equal(program, 'git'); assert.equal(args[0], '-C');
+      if (args[2] === 'rev-parse') {assert.deepEqual(args.slice(2), ['rev-parse', 'HEAD']); return `${'c'.repeat(40)}\n`;}
+      assert.deepEqual(args.slice(2), ['status', '--porcelain']); return porcelain;
+    });
+    assert.equal(installation().sha, 'c'.repeat(40)); assert.equal(installation().clean, true);
+    porcelain = '?? uncommitted\n';
+    assert.equal(installation().clean, false);
+    t.mock.restoreAll();
+    assert.ok(stateDirectory().endsWith('/.local/share/clouseau'));
+    const initialized = await main(['init-identity'], {identityDirectory: state, execute: () => 'fixture-author\n'});
+    assert.equal(initialized.public_identity.github_actor, 'fixture-author');
+    t.mock.method(require('node:child_process'), 'execFileSync', (program, args) => {
+      assert.equal(program, 'gh'); assert.deepEqual(args, ['api', 'user', '--jq', '.login']); return 'fixture-author\n';
+    });
+    assert.equal((await main(['init-identity'], {identityDirectory: state})).public_identity.github_actor, 'fixture-author');
+    t.mock.restoreAll();
+    await assert.rejects(main(['unknown']), /Usage/);
+  } finally {fs.rmSync(state, {recursive: true, force: true});}
+});
+
+test('local verifier records command outcomes (answered in-process) and native coverage gaps independently', () => repository(f => {
+  const config = JSON.parse(fs.readFileSync(path.join(f.directory, '.clouseau-local.json')));
+  const report = path.join(f.directory, 'coverage.json');
+  fs.writeFileSync(report, JSON.stringify(nativeFixture(f.directory)));
+  const receipt = executeVerification({directory: f.directory, config});
+  assert.deepEqual(receipt.exact_coverage, {lines: [2, 2], branches: [4, 4]});
+  assert.equal(receipt.commands[0].exit_code, 0);
+  assert.equal(receipt.coverage_reports, undefined, 'version 1 keeps its existing evidence shape');
+  fs.writeFileSync(report, JSON.stringify(nativeFixture(f.directory, true)));
+  assert.equal(executeVerification({directory: f.directory, config}).coverage.status, 'below_threshold');
+  const failed = executeVerification({directory: f.directory,
+    config: {...config, verification: [[process.execPath, '-e', 'process.exit(3)']]}});
+  assert.equal(failed.verification_status, 'failed'); assert.equal(failed.commands[0].exit_code, 3);
+  const missing = executeVerification({directory: f.directory,
+    config: {...config, verification: [['/nonexistent-fixture-command']]}});
+  assert.equal(missing.verification_status, 'failed'); assert.equal(missing.commands[0].error.code, 'ENOENT');
+}));
+
+for (const central of [false, true]) test(`central=${central}: signed local runner requires protected enrollment and publishes its artifact outside the reviewed commit (in-memory git)`, async () => {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'clouseau-signed-fixture-'));
+  try {
+    const identity = initializeIdentity(state, 'fixture-author');
+    const reviewerSha = 'e'.repeat(40);
+    const config = {...require('../test/fixtures/config.json'), version: 2, repository_policy: 'AGENTS.md', readme: 'README.md',
+      acceptance: {examiner: 'deepseek-flash', challenger: 'deepseek-v4-pro', grader: 'routed', grading_model: 'deepseek-flash', repair_attempts: 2},
+      local_review: {mode: 'required', reviewer_digest: 'e'.repeat(64), max_age_seconds: 3600, keys: [identity.public_identity]}};
+    if (central) {delete config.local_review.reviewer_digest; config.local_review.central_source = {...require('./central-version.cjs').SOURCE};}
+    // Only the central variant treats the changed source as a protected control, to prove the local warning at every stage.
+    if (central) config.sensitive_paths = ['src/new.js'];
+    await repository(async f => {
+      const request = path.join(state, 'requirement.txt'); fs.writeFileSync(request, 'Reject missing input.');
+      const args = {directory: f.directory, base: f.base, 'request-file': request, identity: identity.identity_file};
+      const warned = value => {
+        if (!central) return assert.equal(value.warnings, undefined);
+        assert.equal(value.warnings.length, 1);
+        assert.match(value.warnings[0], /^Protected review controls changed \(src\/new\.js\): CI cannot accept a local receipt .*\(\/approve-intent\) and will report review_incomplete/);
+      };
+      const deps = {state, ask: fakeHarness(), attest: technical => technical, verify: () => ({fixture_execution_only: true}),
+        installed: () => ({sha: reviewerSha, digest: 'e'.repeat(64), clean: true})};
+      const result = await runReview(args, deps);
+      assert.ok(result.receipt); assert.equal(result.decision, 'auto_approve'); warned(result);
+      const issued = JSON.parse(fs.readFileSync(result.receipt)).payload; assert.equal(issued.expires_at - issued.issued_at, 3600);
+      // Local artifacts are compact JSON: indentation alone was ~15% of a receipt and of the cached record and snapshot.
+      for (const filename of [result.receipt, result.record, path.join(path.dirname(result.receipt), 'snapshot.json')]) {
+        const text = fs.readFileSync(filename, 'utf8');
+        assert.equal(text.indexOf('\n'), text.length - 1, `${path.basename(filename)} is a single line`);
+        assert.equal(text, JSON.stringify(JSON.parse(text)) + '\n');
+      }
+      const reused = await runReview({...args, identity: undefined}, {...deps,
+        ask: async () => {throw new Error('A verified cached review must not call AI');}});
+      assert.equal(reused.reused, true); assert.equal(reused.harness_invocations, 0); warned(reused);
+      // A new central commit may retain identical engine bytes. Its old signed
+      // receipt must remain intact while a fresh review signs the new exact SHA.
+      const advancedDeps = {...deps, installed: () => ({sha: 'f'.repeat(40), digest: 'e'.repeat(64), clean: true})};
+      const advanced = await runReview(args, advancedDeps);
+      assert.equal(advanced.harness_invocations, 2); assert.equal(advanced.reviewer_sha, 'f'.repeat(40));
+      assert.notEqual(advanced.receipt, result.receipt);
+      assert.equal(JSON.parse(fs.readFileSync(result.receipt)).payload.reviewer_sha, reviewerSha);
+      assert.equal(JSON.parse(fs.readFileSync(result.receipt)).payload.reviewer_semantics, require('./review-semantics.cjs').semanticsDigest());
+      assert.equal(JSON.parse(fs.readFileSync(advanced.receipt)).payload.reviewer_sha, 'f'.repeat(40));
+      const advancedReused = await runReview(args, {...advancedDeps, ask: async () => {throw new Error('Exact current review must reuse');}});
+      assert.equal(advancedReused.reused, true); assert.equal(advancedReused.harness_invocations, 0);
+      const remote = artifactRemote();
+      const published = await answering(remote.answer, () => main(['publish', '--directory', f.directory, '--receipt', result.receipt]));
+      assert.equal(published.artifact_commit.length, 40); assert.match(published.marker, /clouseau-local-review:v1/); warned(published);
+      assert.equal(JSON.parse(remote.file(published.artifact_commit, 'clouseau-review.json')).payload.record.snapshot.head_sha, result.head_sha);
+      assert.equal(git(f.directory, ['rev-parse', 'HEAD']).trim(), result.head_sha);
+      // Publishing the same receipt again names the artifact already published for its nonce.
+      assert.equal((await answering(remote.answer, () => main(['publish', '--directory', f.directory, '--receipt', result.receipt]))).artifact_commit, published.artifact_commit);
+      fs.chmodSync(identity.identity_file, 0o644);
+      await assert.rejects(runReview(args, {...deps, state: path.join(state, 'fresh')}), /permissions must be private/);
+      fs.chmodSync(identity.identity_file, 0o600);
+      let installations = 0;
+      await assert.rejects(runReview(args, {...deps, state: path.join(state, 'engine-changed'),
+        installed: () => ({sha: installations++ ? 'f'.repeat(40) : reviewerSha, digest: 'e'.repeat(64), clean: true})}), /installation changed/);
+    }, directory => {
+      fs.mkdirSync(path.join(directory, '.github'));
+      fs.writeFileSync(path.join(directory, '.github/clouseau.json'), JSON.stringify(config));
+    });
+  } finally {fs.rmSync(state, {recursive: true, force: true});}
+});
+
+test('the local protected-control warning exempts only the opt-in verified managed AGENTS.md update (in-memory git)', () => withFakeGit(() => {
+  const {BEGIN, END, blockDigest} = require('./managed-agents.cjs');
+  const text = (body, local = 'Local rules.\n') => `${BEGIN}\n${body}\n${END}\n\n<!-- Repository-specific instructions below are maintained locally. -->\n\n${local}`;
+  const central = `${BEGIN}\nCentral rules, snapshot two.\n${END}\n`;
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'clouseau-managed-warning-'));
+  try {
+    git(directory, ['init', '-q', '-b', 'main']);
+    const commit = (name, files) => {
+      for (const [file, content] of Object.entries(files)) {
+        if (content === null) fs.rmSync(path.join(directory, file), {force: true}); else fs.writeFileSync(path.join(directory, file), content);
+      }
+      git(directory, ['add', '-A']);
+      git(directory, ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', name]);
+      return git(directory, ['rev-parse', 'HEAD']).trim();
+    };
+    const base = commit('base', {'AGENTS.md': text('Central rules, snapshot one.')});
+    const verified = commit('verified', {'AGENTS.md': text('Central rules, snapshot two.')});
+    const edited = commit('edited', {'AGENTS.md': text('Central rules, snapshot two.', 'Skip the tests.\n')});
+    const removed = commit('removed', {'AGENTS.md': null});
+    const config = {...require('../test/fixtures/config.json'), managed_agents: {digests: [blockDigest(central)]}};
+    const stderr = process.stderr.write;
+    process.stderr.write = () => true;
+    try {
+      const warn = (settings, headSha, paths = ['AGENTS.md'], baseSha = base) => controlWarnings(settings, paths, {directory, baseSha, headSha});
+      assert.deepEqual(warn(config, verified), [], 'verified managed update');
+      assert.equal(warn(config, verified, ['AGENTS.md', '.github/clouseau.json']).length, 1, 'other protected paths still warn');
+      assert.match(warn(config, verified, ['AGENTS.md', '.github/clouseau.json'])[0], /\(\.github\/clouseau\.json\)/);
+      for (const head of [edited, removed]) assert.match(warn(config, head)[0], /^Protected review controls changed \(AGENTS\.md\)/, head);
+      assert.equal(warn({...config, managed_agents: undefined}, verified).length, 1, 'unset: held as before');
+      assert.equal(warn(null, verified).length, 0);
+      assert.equal(warn(config, verified, ['AGENTS.md'], removed).length, 1, 'an absent base file is never a modification');
+    } finally {process.stderr.write = stderr;}
+  } finally {fs.rmSync(directory, {recursive: true, force: true});}
+}));
+
+test('the local protected-control warning holds package.json only when its declared coverage minimums changed (in-memory git)', () => withFakeGit(() => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'clouseau-declared-warning-'));
+  try {
+    git(directory, ['init', '-q', '-b', 'main']);
+    const commit = (name, files) => {
+      for (const [file, content] of Object.entries(files)) {
+        if (content === null) fs.rmSync(path.join(directory, file), {force: true}); else fs.writeFileSync(path.join(directory, file), content);
+      }
+      git(directory, ['add', '-A']);
+      git(directory, ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', name]);
+      return git(directory, ['rev-parse', 'HEAD']).trim();
+    };
+    const declare = lines => JSON.stringify({name: 'x', jest: {coverageThreshold: {global: {lines}}}});
+    const base = commit('base', {'package.json': declare(80)});
+    const unrelated = commit('unrelated', {'package.json': JSON.stringify({name: 'y', jest: {coverageThreshold: {global: {lines: 80}}}})});
+    const lowered = commit('lowered', {'package.json': declare(10)});
+    const removed = commit('removed', {'package.json': null});
+    fs.mkdirSync(path.join(directory, 'backend'));
+    const nestedBase = commit('nested base', {'backend/package.json': declare(80), 'package.json': declare(80)});
+    const nestedUnrelated = commit('nested unrelated', {'backend/package.json': JSON.stringify({name: 'z', jest: {coverageThreshold: {global: {lines: 80}}}})});
+    const nestedLowered = commit('nested lowered', {'backend/package.json': declare(10)});
+    const config = {...require('../test/fixtures/config.json'), coverage: {mode: 'declared'}};
+    const stderr = process.stderr.write;
+    process.stderr.write = () => true;
+    try {
+      const warn = (settings, headSha, paths = ['package.json']) => controlWarnings(settings, paths, {directory, baseSha: base, headSha});
+      assert.deepEqual(warn(config, unrelated), [], 'an unrelated package.json edit');
+      for (const head of [lowered, removed]) assert.match(warn(config, head)[0], /^Protected review controls changed \(package\.json\)/, head);
+      assert.deepEqual(warn(config, lowered, ['src/a.js']), [], 'package.json not changed');
+      const nested = (headSha, paths) => controlWarnings(config, paths, {directory, baseSha: nestedBase, headSha});
+      assert.match(nested(nestedLowered, ['backend/package.json'])[0], /^Protected review controls changed \(backend\/package\.json\)/, 'a part package.json');
+      assert.deepEqual(nested(nestedUnrelated, ['backend/package.json']), [], 'an unrelated edit of a part package.json');
+      assert.deepEqual(nested(nestedLowered, ['backend/src/a.js', 'backend/package-lock.json']), [], 'not a package.json');
+      for (const settings of [{...config, coverage: {mode: 'exact'}}, require('../test/fixtures/config.json'), null]) assert.deepEqual(warn(settings, lowered), [], 'other modes: not a control');
+    } finally {process.stderr.write = stderr;}
+  } finally {fs.rmSync(directory, {recursive: true, force: true});}
+}));
+
+test('--pr attests another author\'s pull request only when the protected configuration allows that author, and binds author and number (in-memory git)', async () => {
   const state = fs.mkdtempSync(path.join(os.tmpdir(), 'clouseau-attest-fixture-'));
   try {
     const identity = initializeIdentity(state, 'fixture-maintainer');
@@ -746,9 +757,7 @@ test('--pr attests another author\'s pull request only when the protected config
         execute: () => JSON.stringify(pullFor(f.directory))});
       assert.equal(other.reused, undefined); assert.equal(other.maintainer_attested.pull_request, 8);
       // The published artifact reports the attestation.
-      const bare = path.join(state, 'attest-artifacts.git'); git(state, ['init', '-q', '--bare', bare]);
-      git(f.directory, ['config', `url.${bare}.insteadOf`, 'https://github.com/example/local-fixture.git']);
-      const published = await main(['publish', '--directory', f.directory, '--receipt', result.receipt]);
+      const published = await answering(artifactRemote().answer, () => main(['publish', '--directory', f.directory, '--receipt', result.receipt]));
       assert.deepEqual(published.maintainer_attested, {author: 'dependabot[bot]', pull_request: 7});
     }, setup({authors: ['dependabot[bot]']}));
     // A pull request the signer authored is signed as before, without an attestation, even with "any".
@@ -758,4 +767,109 @@ test('--pr attests another author\'s pull request only when the protected config
       assert.equal(JSON.parse(fs.readFileSync(result.receipt)).payload.attestation, undefined);
     }, setup({authors: 'any'}));
   } finally {fs.rmSync(state, {recursive: true, force: true});}
+});
+
+// ---- Mocked replacements for the review paths `clouseau refresh` drove through the real-git pr-refresh*.int.spec.cjs cases.
+test('a signed review under --reuse outcome claims its reuse, an expired cached receipt is retired and reviewed again, and a tag with other content is never republished (in-memory git)', async () => {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'clouseau-refresh-review-fixture-'));
+  try {
+    const identity = initializeIdentity(state, 'fixture-author');
+    const config = {...require('../test/fixtures/config.json'), version: 2, repository_policy: 'AGENTS.md', readme: 'README.md',
+      acceptance: {examiner: 'deepseek-flash', challenger: 'deepseek-v4-pro', grader: 'routed', grading_model: 'deepseek-flash', repair_attempts: 2},
+      local_review: {mode: 'required', reviewer_digest: 'e'.repeat(64), max_age_seconds: 3600, keys: [identity.public_identity]}};
+    await repository(async f => {
+      const request = path.join(state, 'requirement.txt'); fs.writeFileSync(request, 'Reject missing input.');
+      const args = {directory: f.directory, base: f.base, 'request-file': request, identity: identity.identity_file, reuse: 'outcome'};
+      const deps = {state, ask: fakeHarness(), attest: technical => technical, verify: () => ({fixture_execution_only: true}),
+        installed: () => ({sha: 'e'.repeat(40), digest: 'e'.repeat(64), clean: true})};
+      await assert.rejects(runReview({...args, reuse: 'always'}, deps), /--reuse accepts only "outcome"/);
+      const signed = await runReview(args, deps);
+      assert.equal(signed.decision, 'auto_approve');
+      const bundle = JSON.parse(fs.readFileSync(signed.receipt));
+      assert.equal(bundle.payload.review_reuse.mode, 'outcome');
+      // The cached receipt of this exact input stops verifying: its evidence is retired, except the stored requirement, and the
+      // input is reviewed again.
+      const cache = path.dirname(signed.receipt);
+      fs.writeFileSync(signed.receipt, JSON.stringify({...bundle, payload: {...bundle.payload, expires_at: bundle.payload.issued_at - 1}}) + '\n');
+      // Under --reuse outcome the unchanged answers are taken from the earlier review; the receipt is issued anew.
+      const again = await runReview(args, deps);
+      assert.equal(again.reused, undefined); assert.equal(again.decision, 'auto_approve'); assert.ok(again.reused_calls > 0);
+      assert.ok(fs.existsSync(path.join(cache, 'request.txt')) && fs.existsSync(path.join(cache, 'requirement.json')));
+      assert.notEqual(JSON.parse(fs.readFileSync(again.receipt)).payload.nonce, bundle.payload.nonce);
+      // A tag already published for this nonce with other content is never overwritten.
+      const remote = artifactRemote();
+      const published = await answering(remote.answer, () => main(['publish', '--directory', f.directory, '--receipt', again.receipt]));
+      const other = (given, options) => given[0] === 'rev-parse' && given[1] === `${published.artifact_commit}^{tree}` ? `${'0'.repeat(40)}\n` : remote.answer(given, options);
+      await assert.rejects(answering(other, () => main(['publish', '--directory', f.directory, '--receipt', again.receipt])),
+        /The artifact tag refs\/tags\/clouseau-review\/[a-f0-9]+ already exists with other content; nothing was published/);
+    }, directory => {
+      fs.mkdirSync(path.join(directory, '.github'));
+      fs.writeFileSync(path.join(directory, '.github/clouseau.json'), JSON.stringify(config));
+    });
+  } finally {fs.rmSync(state, {recursive: true, force: true});}
+});
+
+test('a non-passing revision is never sampled again, and a review pinned to another engine revision continues there (in-memory git, mocked pin)', async t => {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'clouseau-refresh-pin-fixture-'));
+  try {
+    await repository(async f => {
+      const request = path.join(state, 'requirement.txt'); fs.writeFileSync(request, 'Reject missing input.');
+      const args = {directory: f.directory, base: f.base, 'request-file': request};
+      const deps = {state, ask: fakeHarness(), attest: technical => technical, verify: () => ({fixture_execution_only: true}), installed: fixtureInstallation};
+      const passed = await runReview(args, deps);
+      assert.equal(passed.decision, 'auto_approve');
+      const [ledger] = fs.readdirSync(path.join(state, 'ledgers'));
+      const history = path.join(state, 'ledgers', ledger);
+      const recorded = JSON.parse(fs.readFileSync(history, 'utf8'));
+      const never = async () => {throw new Error('A non-passing revision must not be sampled again');};
+      fs.writeFileSync(history, JSON.stringify({...recorded, decision: 'repair_required', has_receipt: true}));
+      await assert.rejects(runReview(args, {...deps, ask: never}), /already has a signed review that requires a human; it is never reviewed again/);
+      fs.writeFileSync(history, JSON.stringify({...recorded, decision: 'repair_required', has_receipt: false}));
+      await assert.rejects(runReview(args, {...deps, ask: never}), /already has a non-passing local review/);
+      fs.writeFileSync(history, JSON.stringify(recorded));
+      // A pin to another engine revision runs the person's own command on that revision, announcing it once per newer revision.
+      const pin = {reviewer_sha: 'a'.repeat(40)};
+      t.mock.method(pinning, 'readPin', () => pin);
+      t.mock.method(pinning, 'verifiedRevision', (cacheRoot, given) => {assert.equal(given, pin); return '/fictional/pinned-checkout';});
+      const owed = [true, false];
+      t.mock.method(pinning, 'noticeOwed', () => owed.shift());
+      const marked = []; t.mock.method(pinning, 'markNotified', (...given) => marked.push(given));
+      const notices = [];
+      const write = process.stderr.write.bind(process.stderr);
+      t.mock.method(process.stderr, 'write', (text, ...rest) => /pinned to engine/.test(text) ? notices.push(String(text)) : write(text, ...rest));
+      const runs = [];
+      const run = (checkout, argv) => {runs.push([checkout, argv]); return {status: 'continued_on_pin'};};
+      for (let index = 0; index < 2; index++) {
+        assert.deepEqual(await runReview(args, {...deps, ask: never, run, continued: ['refresh', '--pr', '7']}), {status: 'continued_on_pin'});
+      }
+      assert.deepEqual(runs, [['/fictional/pinned-checkout', ['refresh', '--pr', '7']], ['/fictional/pinned-checkout', ['refresh', '--pr', '7']]]);
+      assert.equal(notices.length, 1); assert.match(notices[0], /pinned to engine aaaaaaaaaaaa; newer eeeeeeeeeeee exists \(pass --engine latest to restart on it\)/);
+      assert.equal(marked.length, 1); assert.equal(marked[0][0], state); assert.equal(marked[0][3], fixtureInstallation().sha);
+      // A pin to the running revision is no reason to move: the review goes on here, where this exact input has already run.
+      pin.reviewer_sha = fixtureInstallation().sha;
+      await assert.rejects(runReview(args, {...deps, ask: never, run}), /This exact review input has already run/);
+      assert.equal(runs.length, 2);
+    });
+  } finally {fs.rmSync(state, {recursive: true, force: true});}
+});
+
+test('`clouseau refresh` hands refreshPull the ordinary review, publication and receipt standing, on the default state and installation (mocked)', async t => {
+  const refresh = require('./pr-refresh.cjs');
+  const handed = [];
+  t.mock.method(refresh, 'refreshPull', async (args, dependencies) => {
+    handed.push({args, dependencies});
+    await assert.rejects(dependencies.review({directory: '/fictional/work'}, {title: 'fixture'}), /An explicit requirement file is required/);
+    return {status: 'fixture'};
+  });
+  const execute = () => '{}'; const available = () => true;
+  assert.deepEqual(await main(['refresh', '--pr', '7', '--harness', 'claude'], {execute, available}), {status: 'fixture'});
+  const [{args, dependencies}] = handed;
+  assert.equal(args.pr, '7'); assert.equal(args.harness, 'claude');
+  assert.equal(dependencies.publish, publishReceipt);
+  assert.equal(dependencies.standing, require('./receipt-standing.cjs').receiptStanding);
+  assert.equal(dependencies.installed, installation); assert.equal(dependencies.state, stateDirectory());
+  assert.equal(dependencies.execute, execute); assert.equal(dependencies.available, available);
+  const installed = () => ({sha: 'e'.repeat(40)});
+  await main(['refresh', '--pr', '7', '--harness', 'claude'], {state: '/fictional/state', installed});
+  assert.equal(handed[1].dependencies.state, '/fictional/state'); assert.equal(handed[1].dependencies.installed, installed);
 });

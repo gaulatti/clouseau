@@ -1,4 +1,6 @@
 'use strict';
+// Integration test (not a unit test): it builds a real bare origin, clones, an ssh shim and real git, so CI never runs
+// it. The same refresh paths are unit-tested with a scripted git in pr-refresh.test.cjs.
 // Refresh behavior under the protected local_review.binding setting. Kept apart from pr-refresh.test.cjs so a change here does not resend that file as review evidence.
 const {test} = require('node:test');
 const assert = require('node:assert/strict');

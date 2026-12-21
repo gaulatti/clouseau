@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const {git} = require('./local-git.cjs');
 const {digest} = require('./acceptance.cjs');
-const {repository} = require('../test/local-git-fixture.cjs');
+const {repository} = require('../test/local-git-fixture-fake.cjs');
 const {initializeIdentity, runReview, main} = require('./local-cli.cjs');
 const {verifyReceipt, validateTrust} = require('./local-receipt.cjs');
 const {problem, settings, verifierOptions, DEFAULT_SETTINGS} = require('./chunked-wiring.cjs');
@@ -64,7 +64,9 @@ async function withChange({rows, chunked, force}, run) {
   } finally {fs.rmSync(state, {recursive: true, force: true});}
 }
 
-// review -> publish -> what CI does: load the committed files, rebuild the bundle, verify it against the protected config.
+
+const {answering, artifactRemote} = require('../test/artifact-remote.cjs');
+// review -> publish (to the in-memory artifact remote of test/artifact-remote.cjs) -> what CI does: load the committed files, rebuild the bundle, verify it against the protected config.
 async function reviewPublishVerify({f, args, deps, state, config}, {expectParts}) {
   const fake = harness();
   const result = await runReview(args, {...deps, ask: fake.ask});
@@ -76,14 +78,12 @@ async function reviewPublishVerify({f, args, deps, state, config}, {expectParts}
   assert.equal(record.version, 3); assert.equal(record.partition.scheme, 'clouseau-partition/1');
   assert.ok(record.partition.units.length > 1);
   assert.equal(fake.stats.calls, record.partition.units.length * 2 + (record.seams.length ? 2 : 0), 'integration only when there are seams');
-  const bare = path.join(state, 'artifacts.git'); git(state, ['init', '-q', '--bare', bare]);
-  git(f.directory, ['config', 'url.' + bare + '.insteadOf', 'https://github.com/example/local-fixture.git']);
-  const published = await main(['publish', '--directory', f.directory, '--receipt', result.receipt]);
-  const names = git(bare, ['ls-tree', '--name-only', published.artifact_commit]).trim().split('\n');
+  const remote = artifactRemote();
+  const published = await answering(remote.answer, () => main(['publish', '--directory', f.directory, '--receipt', result.receipt]));
+  const names = remote.names(published.artifact_commit);
   assert.equal(names.length, 1 + (bundle.parts?.length ?? 0));
-  const envelope = JSON.parse(git(bare, ['show', `${published.artifact_commit}:clouseau-review.json`], undefined, Infinity));
-  const parts = names.filter(name => name !== 'clouseau-review.json').sort()
-    .map(name => Buffer.from(git(bare, ['show', `${published.artifact_commit}:${name}`], undefined, Infinity), 'latin1').toString('base64'));
+  const envelope = JSON.parse(remote.file(published.artifact_commit, 'clouseau-review.json'));
+  const parts = names.filter(name => name !== 'clouseau-review.json');
   const rebuilt = parts.length ? {...envelope, parts: bundle.parts} : envelope;
   const common = {trust: config.local_review, repository: record.snapshot.repository, author: 'fixture-author', headSha: record.snapshot.head_sha,
     baseSha: record.snapshot.base_sha, reviewerSha: REVIEWER, reviewerDigest: 'e'.repeat(64), configDigest: record.snapshot.config_digest,
@@ -94,7 +94,6 @@ async function reviewPublishVerify({f, args, deps, state, config}, {expectParts}
   const other = {...config.local_review, chunked: {params: {C: 400000, S: 100000}}};
   assert.throws(() => verifyReceipt(rebuilt, {...common, trust: other}), /partition parameters differ/);
   assert.throws(() => verifyReceipt(rebuilt, {...common, trust: {...config.local_review, chunked: {enabled: false}}}), /not enabled for chunked records/);
-  git(f.directory, ['config', '--unset', 'url.' + bare + '.insteadOf']);
   return {result, record};
 }
 
@@ -123,6 +122,10 @@ test('protected chunked configuration can only tighten the defaults; invalid val
   // Trust validation does not decide this: a receipt checked against an invalid configuration is ignored (class `settings`).
   assert.equal(validateTrust({...trust, chunked: {concurrency: 9}}).chunked.concurrency, 9);
 });
+
+
+
+
 
 test('an alcantara-shaped change (85 files, 2.3 MB) is reviewed in units, signed as one receipt and verified by CI', () =>
   withChange({rows: table}, async context => {
