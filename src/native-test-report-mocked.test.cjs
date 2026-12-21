@@ -14,21 +14,42 @@ const {EventEmitter} = require('node:events');
 const {Readable, Writable} = require('node:stream');
 
 const reporter = path.join(__dirname, 'native-test-report.cjs');
-const reporterSource = fs.readFileSync(reporter, 'utf8');
 const sha = value => crypto.createHash('sha256').update(value).digest('hex');
 const ARTIFACTS = '/virtual/artifacts';
 const DESTINATION = '--test-reporter-destination=';
 
 let world = null;
-// The reporter destructures spawn when it loads, so the dispatcher is installed around every load and reads `world` at call time.
+// The reporter destructures spawn when it loads, so the dispatcher is mocked in around every load and reads `world` at call time.
 // The coverage step preloads every src module (test/load-sources.mjs) before this file runs, which would leave the real spawn
 // bound in the cache, so the cached copy is evicted and the reporter is evaluated again under the dispatcher.
+// The reporter's source bytes are captured from the `_compile` call that Node's CommonJS loader makes for the same require();
+// this file issues no fs call of its own.
 const dispatch = (file, argv, options) => world.spawn(file, argv, options);
-const original = cp.spawn;
-delete require.cache[require.resolve(reporter)];
-cp.spawn = dispatch;
-const {reportTests} = require(reporter);
-cp.spawn = original;
+function loadReporter() {
+  let source = null;
+  const loadJs = Module._extensions['.js'];
+  const spawnMock = mock.method(cp, 'spawn', dispatch);
+  const loaderMock = mock.method(Module._extensions, '.js', function loadWithCapture(mod, filename) {
+    if (filename === reporter) {
+      const compile = mod._compile;
+      mod._compile = function captureSource(content, name) {
+        source = content;
+        return compile.call(this, content, name);
+      };
+    }
+    return loadJs.call(this, mod, filename);
+  });
+  try {
+    delete require.cache[require.resolve(reporter)];
+    const exported = require(reporter);
+    if (typeof source !== 'string') throw new Error('the reporter source was not captured from the module loader');
+    return {reportTests: exported.reportTests, source};
+  } finally {
+    loaderMock.mock.restore();
+    spawnMock.mock.restore();
+  }
+}
+const {reportTests, source: reporterSource} = loadReporter();
 
 function newWorld(overrides) {
   const plan = {pid: 4242, stdout: [], stderr: [], spec: null, error: null, code: 0, signal: null, manual: false, ...overrides};
@@ -138,16 +159,15 @@ function runAsMain(argv) {
   module.paths = Module._nodeModulePaths(path.dirname(reporter));
   const savedArgv = process.argv;
   const savedMain = process.mainModule;
-  const savedSpawn = cp.spawn;
   process.argv = argv;
   process.mainModule = module;
-  cp.spawn = dispatch;
+  const spawnMock = mock.method(cp, 'spawn', dispatch);
   try {
     module._compile(reporterSource, reporter);
   } finally {
     process.argv = savedArgv;
     process.mainModule = savedMain;
-    cp.spawn = savedSpawn;
+    spawnMock.mock.restore();
   }
 }
 
