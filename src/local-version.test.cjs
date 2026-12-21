@@ -1,57 +1,62 @@
 'use strict';
+// Unit counterpart of src/local-version.int.spec.cjs: the filesystem is mocked with an in-memory tree, so no real file or
+// directory is read and the coverage gate exercises every engineDigest branch.
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 const {engineDigest} = require('./local-version.cjs');
 
-test('reviewer identity binds executable content, modes, skill and policy independently of Git commit metadata', () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'clouseau-engine-version-'));
-  try {
-    for (const directory of ['src', 'policy', 'bin', 'skills', 'scripts']) fs.mkdirSync(path.join(root, directory));
-    fs.writeFileSync(path.join(root, 'action.yml'), 'name: Fictional fixture\n');
-    fs.writeFileSync(path.join(root, 'src/engine.cjs'), 'module.exports = 1;\n');
-    const first = engineDigest(root);
-    assert.equal(first.length, 64); assert.equal(first, engineDigest(root));
-    fs.mkdirSync(path.join(root, 'src/__pycache__')); fs.writeFileSync(path.join(root, 'src/__pycache__/cache.pyc'), 'cache');
-    fs.writeFileSync(path.join(root, 'src/engine.test.cjs'), 'test fixture');
-    fs.writeFileSync(path.join(root, 'src/test_fixture.py'), 'test fixture');
-    assert.equal(engineDigest(root), first);
-    fs.writeFileSync(path.join(root, 'policy/change.md'), 'New accepted policy.\n');
-    assert.notEqual(engineDigest(root), first);
-    const policy = engineDigest(root);
-    fs.chmodSync(path.join(root, 'src/engine.cjs'), 0o755);
-    assert.notEqual(engineDigest(root), policy);
-    fs.symlinkSync('engine.cjs', path.join(root, 'src/untrusted.cjs'));
-    assert.throws(() => engineDigest(root), /symbolic links/);
-    assert.equal(engineDigest().length, 64);
-  } finally {fs.rmSync(root, {recursive: true, force: true});}
+const ROOT = path.join(path.sep, 'fictional-engine');
+const file = (content, mode = 0o644) => ({type: 'file', content, mode});
+const dir = () => ({type: 'dir'});
+const link = () => ({type: 'link'});
+
+function base() {
+  return {
+    'action.yml': file('name: fixture\n'),
+    'src': dir(), 'src/engine.cjs': file('module.exports = 1;\n'),
+    'policy': dir(), 'policy/change.md': file('policy\n'),
+    'bin': dir(), 'bin/clouseau.cjs': file('bin\n', 0o755),
+    'skills': dir(), 'skills/SKILL.md': file('skill\n'),
+    'scripts': dir(), 'scripts/clouseau': file('entry\n', 0o755), 'scripts/verify-coverage': file('runner\n', 0o755),
+  };
+}
+
+// Computes engineDigest over an in-memory tree, with the four fs functions it uses replaced for the duration of the call.
+function digestOf(entries, root = ROOT) {
+  const nodes = new Map(Object.entries(entries).map(([relative, entry]) => [path.join(root, relative), entry]));
+  const missing = filename => Object.assign(new Error(`ENOENT: ${filename}`), {code: 'ENOENT'});
+  const node = filename => nodes.get(filename) || (() => { throw missing(filename); })();
+  const originals = {lstatSync: fs.lstatSync, readdirSync: fs.readdirSync, readFileSync: fs.readFileSync, existsSync: fs.existsSync};
+  Object.assign(fs, {
+    lstatSync: filename => {
+      const entry = node(filename);
+      return {isSymbolicLink: () => entry.type === 'link', isDirectory: () => entry.type === 'dir', mode: entry.mode || 0};
+    },
+    readdirSync: filename => {
+      node(filename);
+      return [...nodes.keys()].filter(key => path.dirname(key) === filename).map(key => path.basename(key));
+    },
+    readFileSync: filename => Buffer.from(node(filename).content),
+    existsSync: filename => nodes.has(filename),
+  });
+  try {return engineDigest(root);}
+  finally {Object.assign(fs, originals);}
+}
+
+test('engine identity binds engine source, modes and vendored files, and ignores caches, tests and the coverage runner (mocked filesystem)', () => {
+  const initial = digestOf(base());
+  assert.match(initial, /^[a-f0-9]{64}$/);
+  assert.equal(digestOf({...base(), 'scripts/verify-coverage': file('edited runner\n', 0o644)}), initial);
+  assert.equal(digestOf({...base(), 'src/__pycache__': dir(), 'src/__pycache__/cache.pyc': file('cache')}), initial);
+  assert.equal(digestOf({...base(), 'src/engine.test.cjs': file('test'), 'src/test_fixture.py': file('test')}), initial);
+  assert.notEqual(digestOf({...base(), 'scripts/clouseau': file('changed\n', 0o755)}), initial);
+  assert.notEqual(digestOf({...base(), 'scripts/clouseau': file('entry\n', 0o644)}), initial);
+  assert.notEqual(digestOf({...base(), 'policy/change.md': file('new policy\n')}), initial);
+  assert.notEqual(digestOf({...base(), 'vendor': dir(), 'vendor/lib.js': file('vendored')}), initial);
 });
 
-test('vendored runtime changes, modes, removal and symbolic substitution change or reject engine identity', () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'clouseau-vendor-identity-'));
-  try {
-    for (const directory of ['src', 'policy', 'bin', 'skills', 'scripts']) fs.mkdirSync(path.join(root, directory));
-    fs.writeFileSync(path.join(root, 'action.yml'), 'name: Fictional fixture\n');
-    fs.writeFileSync(path.join(root, 'src/engine.cjs'), 'module.exports = 1;\n');
-    const withoutVendor = engineDigest(root);
-    const directory = path.join(root, 'vendor');
-    fs.mkdirSync(directory);
-    const parser = path.join(directory, 'parser.cjs');
-    fs.writeFileSync(parser, 'module.exports = 1;\n');
-    const first = engineDigest(root);
-    assert.notEqual(first, withoutVendor);
-    fs.writeFileSync(parser, 'module.exports = 2;\n');
-    const modified = engineDigest(root);
-    assert.notEqual(modified, first);
-    fs.chmodSync(parser, 0o755);
-    assert.notEqual(engineDigest(root), modified);
-    fs.unlinkSync(parser);
-    fs.symlinkSync('../src/engine.cjs', parser);
-    assert.throws(() => engineDigest(root), /symbolic links/);
-    fs.rmSync(directory, {recursive: true});
-    assert.equal(engineDigest(root), withoutVendor);
-    assert.notEqual(engineDigest(root), first);
-  } finally {fs.rmSync(root, {recursive: true, force: true});}
+test('a symbolic link anywhere in engine source is refused (mocked filesystem)', () => {
+  assert.throws(() => digestOf({...base(), 'src/untrusted.cjs': link()}), /symbolic links/);
 });

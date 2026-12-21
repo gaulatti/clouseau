@@ -23,6 +23,10 @@ native exact-coverage command and all other named checks.
 install hint when it does not, so a missing coverage.py is reported as a setup error rather than
 a failed fixture test.
 
+The local coverage runner is checkout tooling and is excluded from the frozen engine digest.
+Central engine identification can therefore run at the requested revision while this script is
+edited; changes to reviewer engine sources remain rejected.
+
 The existing CI policy predates the local recipe. Generic first-install mode
 must not treat that policy as absent. Enroll the proposed recipe and public key
 through the existing owner-authorized controller installation procedure in

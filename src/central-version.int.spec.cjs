@@ -58,6 +58,25 @@ test('the bootstrap identifies its own repository at the revision that is checke
   assert.equal(identifyEngine(actual).digest, engineDigest());
 });
 
+test('coverage tooling dirt does not block frozen engine identity, but dirty engine source does', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'central-coverage-tooling-'));
+  try {
+    for (const folder of ['src', 'scripts', 'skills', 'policy', 'bin']) fs.mkdirSync(path.join(root, folder));
+    fs.writeFileSync(path.join(root, 'action.yml'), 'fixture');
+    fs.writeFileSync(path.join(root, 'src/local-version.cjs'), `module.exports = require(${JSON.stringify(require.resolve('./local-version.cjs'))});`);
+    fs.writeFileSync(path.join(root, 'scripts/verify-coverage'), 'fixture');
+    cp.execFileSync('git', ['init', '-q', root]);
+    cp.execFileSync('git', ['-C', root, 'add', '.']);
+    cp.execFileSync('git', ['-C', root, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'fixture']);
+    const revision = cp.execFileSync('git', ['-C', root, 'rev-parse', 'HEAD'], {encoding: 'utf8'}).trim();
+    const frozen = identifyEngine(revision, root);
+    fs.appendFileSync(path.join(root, 'scripts/verify-coverage'), ' changed');
+    assert.equal(identifyEngine(revision, root).digest, frozen.digest);
+    fs.writeFileSync(path.join(root, 'src/injected.cjs'), 'changed engine source');
+    assert.throws(() => identifyEngine(revision, root), /Uncommitted or untracked/);
+  } finally {fs.rmSync(root, {recursive: true, force: true});}
+});
+
 test('run environment is verified against actual engine source; local-only mode needs no CI environment', () => {
   const saved = [process.env.CLOUSEAU_ENGINE_SHA, process.env.CLOUSEAU_ENGINE_DIGEST];
   try {

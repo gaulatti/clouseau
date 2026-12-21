@@ -16,6 +16,10 @@ function engineDigest(root = path.join(__dirname, '..')) {
         visit(path.join(relative, name));
       }
     } else {
+      // The repository's own coverage runner is checkout tooling, not part of
+      // the frozen reviewer engine. Keep it editable when identifying a
+      // matching engine revision; executable engine scripts remain bound.
+      if (relative.split(path.sep).join('/') === 'scripts/verify-coverage') return;
       entries.push([relative.split(path.sep).join('/'), stat.mode & 0o111,
         crypto.createHash('sha256').update(fs.readFileSync(filename)).digest('hex')]);
     }

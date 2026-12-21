@@ -39,7 +39,9 @@ function verifyRevision(revision, root = path.join(__dirname, '..')) {
     if (cp.execFileSync('git', ['-C', root, 'rev-parse', 'HEAD'], {encoding: 'utf8'}).trim() !== revision) {
       throw new Error('Checked-out source differs from the frozen engine SHA');
     }
-    if (cp.execFileSync('git', ['-C', root, 'status', '--porcelain', '--untracked-files=all'], {encoding: 'utf8'}).trim()) {
+    // Any uncommitted or untracked change is refused, except the checkout-only coverage runner, which the engine digest
+    // excludes too (src/local-version.cjs), so editing it cannot change the frozen identity.
+    if (cp.execFileSync('git', ['-C', root, 'status', '--porcelain', '--untracked-files=all', '--', '.', ':(exclude)scripts/verify-coverage'], {encoding: 'utf8'}).trim()) {
       throw new Error('Uncommitted or untracked source cannot identify a frozen engine');
     }
   }

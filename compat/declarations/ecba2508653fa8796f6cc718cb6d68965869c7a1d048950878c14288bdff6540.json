@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "decision": "compatible",
+  "changes": [
+    {
+      "path": "src/central-version.cjs",
+      "mode": 0,
+      "sha256": "430a0372afe581c3250fa3fb19dc40943c8a62e6eaa2ebbc80f402d792a95545"
+    },
+    {
+      "path": "src/local-version.cjs",
+      "mode": 0,
+      "sha256": "39daa846058a1746649a3d7143190b82cf13ff4423272fa895ab870ae9fbf97e"
+    }
+  ]
+}
