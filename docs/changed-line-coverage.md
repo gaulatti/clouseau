@@ -5,8 +5,8 @@ application. A repository whose existing coverage is far below that can opt in t
 a different gate instead of being blocked by it:
 
 > Every line and branch the pull request **adds or modifies** must be covered,
-> and the repository-wide line and branch coverage must not fall below the base
-> revision's.
+> and the repository-wide **uncovered** line and branch counts must not exceed
+> the base revision's.
 
 Nothing changes for a repository that does not opt in: with the setting unset
 (or `exact`) the gate, its output and the assessment and approval wording are
@@ -131,10 +131,29 @@ mode a plan whose parts all lack branches still fails (`No branches measured`); 
 
 ## Regression rule
 
-For lines and for branches, `covered/total` of the pull request must be at least
-`covered/total` of the baseline, compared exactly with integer arithmetic. A
-failure prints both fractions, for example `(base 5/10, now 4/10)`. A
-baseline total of zero is accepted for a metric the repository does not have.
+The repository-wide regression check compares **uncovered counts**, not coverage
+percentages. For each metric, uncovered = total - covered, taken from the baseline
+`[total, covered]` and from the pull request's measured totals:
+
+* For lines and for branches separately, the pull request fails only when its
+  uncovered count is greater than the base revision's.
+* A lower coverage ratio with an unchanged uncovered count passes. Deleting
+  covered code therefore does not fail the ratchet.
+* Adding one uncovered line or one uncovered branch fails, even when the ratio
+  rises.
+* A decrease in one metric does not offset an increase in the other.
+* A metric with a total of zero has no uncovered items and passes.
+
+A failure prints both uncovered counts, for example
+`branches: repository-wide coverage fell below the base revision (base uncovered 16, now uncovered 17)`.
+
+This is an aggregate rule: a change can delete uncovered code and add uncovered
+code in the same metric and still pass the ratchet. The changed-line half still
+fails on each uncovered line or branch the pull request adds or modifies.
+
+Changed-line gating is unchanged by this rule: the changed-line checks and their
+messages are the same as before, and a changed-line failure is reported before the
+ratchet failure for the same metric.
 
 ## Limits
 
