@@ -5,6 +5,14 @@ cd "$(dirname "$0")/.."
 trace_root="$PWD/.clouseau-work/verification-runs"
 bundle="$(mktemp -d)"
 trap 'rm -rf "$bundle"' EXIT
-git archive HEAD | tar -x -C "$bundle"
+# Bundle the working-tree candidate, not HEAD: every tracked file with its current contents (including
+# uncommitted edits), plus untracked files that Git does not ignore. Deleted paths, ignored paths,
+# Git metadata and .clouseau-work are never copied.
+git ls-files -z --cached --others --exclude-standard -- . |
+  while IFS= read -r -d '' file; do
+    case "$file" in .git|.git/*|.clouseau-work|.clouseau-work/*) continue ;; esac
+    if [ -e "$file" ] || [ -L "$file" ]; then printf '%s\0' "$file"; fi
+  done |
+  tar -c --null --no-recursion -T - -f - | tar -x -C "$bundle"
 cd "$bundle"
 node src/native-test-report.cjs archive "$trace_root" -- --test src/*.test.cjs
