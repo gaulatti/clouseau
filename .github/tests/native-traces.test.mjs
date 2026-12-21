@@ -146,13 +146,12 @@ test('a receipt skips exactly the receipt-covered steps; the self-tests and the 
   assert.deepEqual(attested.permissions, {contents: 'read', 'pull-requests': 'read'});
 });
 
-test('this repository sets hosted_review "manual" and its reassessment trigger starts on /hosted-review, as the docs require', () => {
+test('this repository sets hosted_review "manual"; no comment starts a run and a dispatch with the pull request number does', () => {
   const config = JSON.parse(readFileSync(new URL('../clouseau.json', import.meta.url), 'utf8'));
   assert.equal(config.hosted_review, 'manual');
+  assert.ok(!('issue_comment' in workflow.on));
   const condition = workflow.jobs['request-reassessment'].if;
-  const comment = body => ({github: {event_name: 'issue_comment', event: {issue: {pull_request: {}}, comment: {body}}},
-    inputs: {pull_request: '', evaluate_acceptance: false}});
-  const head = 'a'.repeat(40);
-  for (const body of [`/approve-intent ${head}`, `/hosted-review ${head}`]) assert.equal(evaluate(condition, comment(body)), true, body);
-  for (const body of ['/hosted-review', 'please /hosted-review', 'looks good']) assert.equal(evaluate(condition, comment(body)), false, body);
+  const dispatch = pull_request => ({github: {event_name: 'workflow_dispatch', event: {}}, inputs: {pull_request, evaluate_acceptance: false}});
+  assert.equal(evaluate(condition, dispatch('19')), true);
+  assert.equal(evaluate(condition, dispatch('')), false);
 });

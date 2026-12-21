@@ -47,15 +47,13 @@ test('a comment-triggered reassessment wait fits the request-reassessment timeou
   }
 });
 
-test('command comments share their pull request group and supersede a waiter; any other comment can never cancel it', () => {
+test('no comment starts a run; a dispatched reassessment does, and every event keeps its own group', () => {
   const typed = value => value === null || value === undefined ? new data.Null() : typeof value === 'string' ? new data.StringData(value) :
     typeof value === 'number' ? new data.NumberData(value) : typeof value === 'boolean' ? new data.BooleanData(value) :
       new data.Dictionary(...Object.entries(value).map(([key, item]) => ({key, value: typed(item)})));
   const evaluate = (expression, context) => new Evaluator(new Parser(new Lexer(expression).lex().tokens, Object.keys(context), []).parse(), typed(context)).evaluate();
-  const head = 'a'.repeat(40);
-  const event = (name, {number = 19, body = null, runId = 1000} = {}) => ({github: {event_name: name, ref: 'refs/heads/main', run_id: runId,
-    event: {pull_request: name.startsWith('pull_request') ? {number} : null, issue: name === 'issue_comment' ? {number, pull_request: {}} : null,
-      comment: name === 'issue_comment' ? {body} : null}},
+  const event = (name, number = 19) => ({github: {event_name: name, ref: 'refs/heads/main', run_id: 1000,
+    event: {pull_request: name.startsWith('pull_request') ? {number} : null, issue: null}},
   inputs: {pull_request: name === 'workflow_dispatch' ? String(number) : '', evaluate_acceptance: false, check_author: false}});
   for (const [path, prefix] of WORKFLOWS) {
     const workflow = read(path);
@@ -63,22 +61,8 @@ test('command comments share their pull request group and supersede a waiter; an
     assert.equal(job.concurrency, undefined, `${path}: no job group of its own, so the workflow group decides`);
     assert.equal(workflow.concurrency['cancel-in-progress'], true, path);
     const group = context => workflow.concurrency.group.replace(/\$\{\{([\s\S]*?)\}\}/g, (_, expression) => evaluate(expression, context).coerceString());
-    const approve = event('issue_comment', {body: `/approve-intent ${head}`, runId: 1001});
-    const hosted = event('issue_comment', {body: `/hosted-review ${head}`, runId: 1002});
-    assert.equal(evaluate(job.if, approve).value, true, path);
-    assert.equal(evaluate(job.if, hosted).value, true, path);
-    assert.equal(group(approve), `${prefix}-issue_comment-19`, path);
-    assert.equal(group(hosted), group(approve), `${path}: a newer command comment supersedes the waiter`);
-    assert.equal(group(event('issue_comment', {body: `/approve-intent ${head}\n\nAccepted purpose:\nShip it.`, runId: 1003})), group(approve), path);
-    assert.notEqual(group(event('issue_comment', {number: 20, body: `/approve-intent ${head}`})), group(approve), `${path}: other pull requests are independent`);
-    // A comment that starts no reassessment is alone in its group: it cannot cancel a waiter, nor another plain comment.
-    for (const [body, runId] of [['looks good', 2001], ['/approve-intent', 2002], [`please /hosted-review ${head}`, 2003]]) {
-      const plain = event('issue_comment', {body, runId});
-      assert.equal(evaluate(job.if, plain).value, false, `${path}: ${body}`);
-      assert.equal(group(plain), `${prefix}-issue_comment-19-${runId}`, `${path}: ${body}`);
-    }
-    assert.notEqual(group(event('issue_comment', {body: 'looks good', runId: 2001})), group(event('issue_comment', {body: 'looks good', runId: 2004})), path);
-    // Every other event keeps its group byte for byte.
+    assert.ok(!('issue_comment' in workflow.on), `${path}: GitHub would start a run for every comment on every issue`);
+    assert.equal(evaluate(job.if, event('workflow_dispatch')).value, true, path);
     assert.equal(group(event('pull_request_target')), `${prefix}-pull_request_target-19`, path);
     assert.equal(group(event('pull_request')), `${prefix}-pull_request-19`, path);
     assert.equal(group(event('workflow_dispatch')), `${prefix}-workflow_dispatch-19`, path);

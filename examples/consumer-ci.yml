@@ -21,8 +21,6 @@ on:
   pull_request_target:
     branches: [main]
     types: [opened, synchronize, reopened, ready_for_review, edited]
-  issue_comment:
-    types: [created]
   workflow_dispatch:
     inputs:
       pull_request:
@@ -35,10 +33,10 @@ on:
         default: false
 permissions:
   contents: read
-# A comment that does not start request-reassessment (any comment but `/approve-intent ` or `/hosted-review `) gets its own
-# group, so it can never cancel a reassessment waiting for an assessment run; command comments supersede each other.
+# No issue_comment trigger: GitHub starts a run for every comment on every issue. After a `/approve-intent <sha>` or
+# `/hosted-review <sha>` comment, start this workflow by hand with the pull request number.
 concurrency:
-  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.event.issue.number || inputs.pull_request || github.ref }}${{ github.event_name == 'issue_comment' && !startsWith(github.event.comment.body, '/approve-intent ') && !startsWith(github.event.comment.body, '/hosted-review ') && format('-{0}', github.run_id) || '' }}
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.event.issue.number || inputs.pull_request || github.ref }}
   cancel-in-progress: true
 jobs:
   resolve-clouseau:
@@ -453,7 +451,6 @@ jobs:
 
   request-reassessment:
     if: >-
-      (github.event_name == 'issue_comment' && github.event.issue.pull_request && (startsWith(github.event.comment.body, '/approve-intent ') || startsWith(github.event.comment.body, '/hosted-review '))) ||
       (github.event_name == 'workflow_dispatch' && inputs.pull_request != '' && !inputs.check_author)
     runs-on: ubuntu-latest
     timeout-minutes: 3

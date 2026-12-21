@@ -23,8 +23,8 @@ const NEXT_STEPS = Object.freeze({
     'Or remove the `clouseau-local-review` marker from the description: editing it re-runs this check through the CI AI reviewer.'],
   hosted_review_manual: ['Publish a valid local review receipt for this exact head (`clouseau review ...`, then `clouseau publish --directory . --receipt RECEIPT_FILE`, or `clouseau refresh --pr {number}`) and put its marker in the pull request description.',
     'Or a maintainer requests the CI AI review of this exact head by commenting exactly `/hosted-review {head}` on this pull request.',
-    // The engine never sees a comment its workflow does not route, so a missing trigger can only be named here, in advance.
-    'If that comment starts no workflow run, the repository workflow does not route `/hosted-review` comments: add `startsWith(github.event.comment.body, \'/hosted-review \')` to its `issue_comment` condition, as `examples/consumer-ci.yml` does.'],
+    // Comments start no run (the workflow has no issue_comment trigger), so the second half of the request is named here.
+    'Then start the review by hand: run the repository\'s Clouseau workflow with this pull request number (`gh workflow run ci.yml --repo {repo} -f pull_request={number}`; use your workflow\'s file name).'],
   review_output_invalid: ['The reviewer model answered in an invalid form on every bounded attempt. ' + RERUN, 'If it repeats, report it with the link to this workflow run.'],
   provider_incomplete: ['The reviewer model did not finish its answer within the bounded budget. ' + RERUN],
   evidence_budget: ['Split the change so that the changed files together fit the 900 KB review evidence budget.', 'Push the smaller change as a new revision.'],

@@ -402,26 +402,9 @@ to be written before the job is stopped: 180 - 30 - 20 = 130 s. `COMMENT_WAIT_GA
 job holds a runner for up to about 2.5 minutes instead of a few seconds. The verification path (`workflow_run`) keeps its
 own 550 s schedule.
 
-**Optional upgrade: keep other comments from cancelling the waiter.** The workflow-level concurrency group puts every
-`issue_comment` run of a pull request in one group with `cancel-in-progress: true`, and GitHub starts a run for every
-comment, whatever it says. A newer `/approve-intent` or `/hosted-review` should supersede an older waiter; any other
-comment ("looks good") should not. Append this to the workflow's `concurrency.group` so a comment that starts no
-reassessment gets a group of its own:
-
-```yaml
-concurrency:
-  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.event.issue.number || inputs.pull_request || github.ref }}${{ github.event_name == 'issue_comment' && !startsWith(github.event.comment.body, '/approve-intent ') && !startsWith(github.event.comment.body, '/hosted-review ') && format('-{0}', github.run_id) || '' }}
-  cancel-in-progress: true
-```
-
-The group of every other event is unchanged. The test is the same `startsWith` as the `request-reassessment` job
-condition, so exactly the comments that start that job share the group. Actions `startsWith` ignores case and does not trim,
-and the engine trims and is case-sensitive, so two differences remain. A command in another case (`/APPROVE-INTENT <sha>`)
-or with a malformed rest (`/approve-intent soon`) starts the job and joins the shared group: it cancels a waiting
-request, and its own job then fails red with `Stale or malformed intent confirmation`. A command with leading whitespace
-starts no job (as before) and gets its own group. If you skip this step, a non-command comment posted during the wait
-cancels the waiter, and the behaviour is then what it is today: the gate stays failed until someone re-runs it or posts
-the confirmation again.
+**Remove the `issue_comment` trigger.** GitHub starts a run for every comment on every issue, whatever it says. Delete the
+trigger and the `issue_comment` line of the `request-reassessment` condition. After an `/approve-intent` or `/hosted-review`
+comment, start the workflow by hand with the pull request number.
 
 A consumer that upgrades the engine and changes nothing in its workflow is no worse off than today in any case:
 
