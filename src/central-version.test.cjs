@@ -421,3 +421,13 @@ test('resolver review supplies observed shared dependencies and actual legacy so
   snapshot.sources.ci.content = `# uses: gaulatti/clouseau/scripts/resolve@${first}\n  uses: other/repo/scripts/resolve@${first}`;
   assert.deepEqual(engineContext(snapshot), []);
 });
+
+test('a working-tree read failure other than an absent file is surfaced unchanged, never read as absence', t => {
+  const failure = Object.assign(new Error('permission denied'), {code: 'EACCES'});
+  t.mock.method(fs, 'readFileSync', () => {throw failure;});
+  assert.throws(() => readEngineEvidence('.clouseau-ci/src/policy.cjs', second, '/fixture'), error => error === failure);
+  const absent = Object.assign(new Error('no file'), {code: 'ENOENT'});
+  t.mock.method(fs, 'readFileSync', () => {throw absent;});
+  t.mock.method(fs, 'existsSync', () => false);
+  assert.throws(() => readEngineEvidence('.clouseau-ci/src/policy.cjs', second, '/fixture'), /has no Git metadata/);
+});

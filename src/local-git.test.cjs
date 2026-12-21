@@ -1,31 +1,197 @@
 'use strict';
+// Mocked unit tests for local-git.cjs. Every Git call goes through child_process.execFileSync, which this file replaces with an
+// in-memory repository, so no real Git, filesystem or GitHub call happens. The engine module (central-version.cjs) is stubbed and
+// the policy file read is answered from memory. The real-Git contract lives in local-git.int.spec.cjs.
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
+const cp = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
-const {git, readLocalConfig, githubRepository, collectLocal, assertUnchanged, SourceNotFound} = require('./local-git.cjs');
+const central = require('./central-version.cjs');
+const {digest} = require('./acceptance.cjs');
+const {LOCKFILE_PATCH} = require('./lockfile-summary.cjs');
+const lockfixture = require('../test/fixtures/lockfiles.cjs');
+const {git, readLocalConfig, githubRepository, collectLocal, assertUnchanged, SourceNotFound, gitContents} = require('./local-git.cjs');
 
-const {repository} = require('../test/local-git-fixture.cjs');
+const DIR = '/virtual/local-repository';
+const ORIGIN = 'https://github.com/example/local-fixture.git';
+const POLICY = path.join(__dirname, '../policy/change-acceptance.md');
+const ENGINE = 'e'.repeat(40);
+const LARGE = 2000001;
+const NEW_HANDLER = 'module.exports = input => { if (!input) throw Error("Missing input"); return true; };\n';
+const CONFIG = {version: 1, base_branch: 'main', readme: 'README.md', repository_policy: 'AGENTS.md', verification: [['node', '--version']],
+  coverage: {format: 'istanbul', report: 'coverage.json', source_directory: 'src'}};
+const UNAVAILABLE = 'not available as complete text within the evidence budget';
 
-test('local Git collection reads immutable base contracts, accounts for new files and preserves user index', () => repository(f => {
-  const before = git(f.directory, ['status', '--porcelain']);
-  const {snapshot, localConfig, addSources} = collectLocal({...f, request: 'Reject missing input.', technical: {exact: true}});
-  assert.equal(snapshot.repository, 'example/local-fixture');
-  assert.equal(snapshot.number, 0); assert.equal(localConfig.version, 1);
-  assert.deepEqual(snapshot.paths, ['src/handler.js', 'src/new.js']);
-  assert.equal(snapshot.files.find(file => file.path === 'src/new.js').base_source, undefined);
-  assert.equal(snapshot.sources[`${f.base}:README.md`].authority, 'trusted');
-  assert.equal(snapshot.sources['local-request'].authority, 'untrusted');
-  assertUnchanged(f.directory, snapshot);
-  assert.equal(git(f.directory, ['status', '--porcelain']), before);
-  return addSources(['AGENTS.md']).then(async () => {
-    await assert.rejects(addSources([]), /one to eight/);
-    await assert.rejects(addSources(['../outside']), /Unsafe/);
-    fs.writeFileSync(path.join(f.directory, 'src/new.js'), 'changed during review');
-    assert.throws(() => assertUnchanged(f.directory, snapshot), /changed/);
-    assert.throws(() => collectLocal({...f, request: 'a', technical: {}}), /Commit/);
-  });
-}));
+// The in-memory repository. A commit is a 40-digit id that holds its complete tree: path to text or bytes.
+const state = {commits: new Map(), next: 0, head: null, base: null, status: '', origin: ORIGIN, nameStatus: null, odd: new Set(), failures: []};
+const id = number => number.toString(16).padStart(40, '0');
+const bytes = content => (Buffer.isBuffer(content) ? content : Buffer.from(content));
+const fatal = (message, status = 128) => Object.assign(new Error(message), {status});
+const treeOf = revision => state.commits.get(revision)?.tree ?? null;
+
+function commit(tree, subject = 'fix: reject missing input') {
+  const revision = id(++state.next);
+  state.commits.set(revision, {tree: {...tree}, subject});
+  return revision;
+}
+
+function baseTree() {
+  return {'README.md': 'Handle an accepted request and reject missing input.\n', 'AGENTS.md': 'Preserve purpose and meaningful tests.\n',
+    '.gitignore': 'coverage.json\n', '.clouseau-local.json': JSON.stringify(CONFIG), 'src/handler.js': 'module.exports = input => Boolean(input);\n',
+    'test/handler.test.js': "require('../src/handler.js');\n"};
+}
+
+// A tree with the given paths changed; a null content removes the path.
+function revise(base, changes) {
+  const out = {...base};
+  for (const [name, content] of Object.entries(changes)) {
+    if (content === null) delete out[name];
+    else out[name] = content;
+  }
+  return out;
+}
+
+function repository({base = baseTree(), head = revise(base, {'src/handler.js': NEW_HANDLER, 'src/new.js': 'module.exports = 1;\n'}),
+  status = '', origin = ORIGIN} = {}) {
+  Object.assign(state, {commits: new Map(), next: 0, nameStatus: null, odd: new Set(), failures: [], status, origin});
+  state.base = commit(base, 'feat: accept input');
+  state.head = commit(head);
+  Object.assign(engine, {seeds: [], files: new Map(), errors: new Map(), reads: []});
+  return {directory: DIR, base: state.base, request: 'Reject missing input.', technical: {}};
+}
+
+// Output of one git call, delivered as the real execFileSync would: text when an encoding is given, bytes otherwise, and
+// ENOBUFS past the caller's maxBuffer.
+function reply(output, options) {
+  const buffer = bytes(output);
+  if (buffer.length > (options.maxBuffer ?? 1024 * 1024)) throw Object.assign(new Error('spawnSync git ENOBUFS'), {code: 'ENOBUFS'});
+  return options.encoding === 'utf8' ? buffer.toString('utf8') : buffer;
+}
+
+function resolve(spec) {
+  if (spec === 'HEAD') return state.head;
+  if (spec.endsWith('^{commit}')) return state.commits.has(spec.slice(0, -9)) ? spec.slice(0, -9) : null;
+  if (spec.endsWith('^{tree}')) return treeOf(spec.slice(0, -7)) ? `tree:${spec.slice(0, -7)}:` : null;
+  const colon = spec.indexOf(':');
+  if (colon > 0) {
+    const revision = spec.slice(0, colon), name = spec.slice(colon + 1), files = treeOf(revision);
+    if (!files) return null;
+    if (name in files) return `blob:${revision}:${name}`;
+    return Object.keys(files).some(file => file.startsWith(`${name}/`)) ? `tree:${revision}:${name}` : null;
+  }
+  return state.commits.has(spec) ? spec : null;
+}
+
+// Name-status output for base to head, with a removed and an added file of the same text reported as a rename.
+function nameStatus(before, after) {
+  if (state.nameStatus !== null) return state.nameStatus;
+  const was = treeOf(before), now = treeOf(after);
+  const names = [...new Set([...Object.keys(was), ...Object.keys(now)])].sort();
+  const renamed = new Map(), targets = new Set();
+  for (const old of names) {
+    if (!(old in was) || old in now) continue;
+    const match = names.find(name => !(name in was) && name in now && !targets.has(name) && bytes(now[name]).equals(bytes(was[old])));
+    if (match) { renamed.set(old, match); targets.add(match); }
+  }
+  let out = '';
+  for (const name of names) {
+    if (renamed.has(name)) out += `R100\0${name}\0${renamed.get(name)}\0`;
+    else if (targets.has(name)) continue;
+    else if (name in was && name in now) { if (!bytes(was[name]).equals(bytes(now[name]))) out += `M\0${name}\0`; }
+    else if (name in was) out += `D\0${name}\0`;
+    else out += `A\0${name}\0`;
+  }
+  return out;
+}
+
+// A patch whose added-file hunk rebuilds exactly from the head text, as the compaction in collectLocal requires.
+function patch(previous, name, was, now) {
+  const header = `diff --git a/${previous} b/${name}\n`;
+  if (state.odd.has(name)) return `${header}@@ -0,0 +1 @@\n+not what the head holds\n`;
+  if (!(previous in was)) {
+    const text = bytes(now[name]).toString('utf8');
+    if (!text) return `${header}new file mode 100644\n`;
+    const lines = text.split('\n'), final = lines.at(-1) === '';
+    if (final) lines.pop();
+    return `${header}new file mode 100644\n--- /dev/null\n+++ b/${name}\n@@ -0,0 +1,${lines.length} @@\n${lines.map(line => `+${line}`).join('\n')}\n` +
+      (final ? '' : '\\ No newline at end of file\n');
+  }
+  if (!(name in now)) return `${header}deleted file mode 100644\n--- a/${previous}\n+++ /dev/null\n@@ -1 +0,0 @@\n-removed\n`;
+  return `${header}--- a/${previous}\n+++ b/${name}\n@@ -1 +1 @@\n-before\n+after\n`;
+}
+
+// Every git call collectLocal, githubRepository, assertUnchanged and gitContents issue, answered from the in-memory repository.
+function fakeExecFileSync(file, args, options = {}) {
+  if (file !== 'git' || args[0] !== '-C') throw new Error(`unexpected command: ${file} ${args.join(' ')}`);
+  const [, directory, ...rest] = args;
+  for (const failure of state.failures) {
+    const error = failure(rest);
+    if (error) throw error;
+  }
+  if (directory !== DIR) throw fatal(`fatal: not a git repository: ${directory}`);
+  const [command, ...params] = rest;
+  switch (command) {
+    case 'rev-parse': {
+      if (params[0] === 'HEAD') return reply(`${state.head}\n`, options);
+      const revision = resolve(params.at(-1));
+      if (revision === null) throw fatal(`fatal: ambiguous argument ${params.at(-1)}`, params.includes('--quiet') ? 1 : 128);
+      return reply(`${revision}\n`, options);
+    }
+    case 'status': return reply(state.status, options);
+    case 'remote': return reply(`${state.origin}\n`, options);
+    case 'log': {
+      if (params.includes('-1')) return reply(`${state.commits.get(state.head).subject}\n`, options);
+      const revision = params.find(param => state.commits.has(param));
+      return reply(`${revision} ${state.commits.get(revision).subject}\n`, options);
+    }
+    case 'ls-tree': {
+      if (params.includes('-r')) {
+        const files = treeOf(params.at(-1).split(':')[1]);
+        return reply(Object.entries(files).map(([name, content]) => `100644 blob ${id(0)} ${String(bytes(content).length).padStart(7)}\t${name}\0`).join(''), options);
+      }
+      const found = resolve(`${params[0]}:${params.at(-1)}`);
+      return reply(found ? `100644 ${found.split(':')[0]} ${found}\t${params.at(-1)}\n` : '', options);
+    }
+    case 'diff': {
+      if (params.includes('--name-status')) return reply(nameStatus(params.at(-2), params.at(-1)), options);
+      const [before, after] = params.filter(param => state.commits.has(param));
+      return reply(patch(params[params.indexOf('--') + 1], params.at(-1), treeOf(before), treeOf(after)), options);
+    }
+    case 'show': {
+      const spec = params[0], colon = spec.indexOf(':');
+      const files = treeOf(spec.slice(0, colon)), name = spec.slice(colon + 1);
+      if (!files || !(name in files)) throw fatal(`fatal: path '${name}' does not exist`);
+      return reply(files[name], options);
+    }
+    case 'cat-file': {
+      const [flag, object] = params;
+      const [kind, revision, ...name] = object.split(':');
+      if (flag === '-t') return reply(`${kind}\n`, options);
+      return reply(`${bytes(treeOf(revision)[name.join(':')]).length}\n`, options);
+    }
+    default: throw new Error(`unsupported git command: ${command}`);
+  }
+}
+cp.execFileSync = fakeExecFileSync;
+
+// The policy file is answered from memory; every other read goes to the real filesystem.
+const realReadFileSync = fs.readFileSync;
+fs.readFileSync = (file, ...args) => (file === POLICY ? 'Policy: preserve the purpose of each change.\n' : realReadFileSync(file, ...args));
+
+// The engine module is stubbed: its seeds, its engine files and its read errors are set per test.
+const engine = {seeds: [], files: new Map(), errors: new Map(), reads: []};
+const absent = filename => Object.assign(new Error(`Engine file ${filename} does not exist`), {code: 'ENGINE_PATH_ABSENT'});
+Object.assign(central, {
+  engineEvidence: (filename, reviewerSha) => ({relative: filename.slice('.clouseau-ci/'.length), ref: reviewerSha ?? 'r'.repeat(40)}),
+  readEngineEvidence: (filename, reviewerSha, root) => {
+    engine.reads.push({filename, reviewerSha, root});
+    if (engine.errors.has(filename)) throw engine.errors.get(filename);
+    if (!engine.files.has(filename)) throw absent(filename);
+    return engine.files.get(filename);
+  },
+  engineContext: () => engine.seeds,
+});
 
 test('local configuration is independent of CI and refuses missing commands or unsafe paths', () => {
   assert.throws(() => readLocalConfig(null), /Invalid local-only/);
@@ -60,502 +226,300 @@ for (const [name, values] of [
   });
 }
 
-test('local provenance covers renames and deletions and refuses substituted origins or unsupported source', () => repository(async f => {
-  git(f.directory, ['mv', 'src/handler.js', 'src/renamed.js']);
-  fs.writeFileSync(path.join(f.directory, 'src/renamed.js'), git(f.directory, ['show', `${f.base}:src/handler.js`]));
-  git(f.directory, ['rm', 'src/new.js']);
-  git(f.directory, ['add', 'src/renamed.js']);
-  git(f.directory, ['commit', '-qm', 'refactor: move fixture handler']);
-  const {snapshot, addSources} = collectLocal({...f, request: 'Preserve the handler.', technical: {}});
-  assert.equal(snapshot.files[0].status, 'renamed');
-  assert.match(snapshot.files[0].base_source, /:src\/handler.js$/);
-  await addSources(['README.md']);
-  await addSources(['README.md']);
-  await assert.rejects(addSources(['README.md', 'README.md']), /distinct/);
-  git(f.directory, ['remote', 'set-url', 'origin', 'git@github.com:example/local-fixture.git']);
-  assert.deepEqual(githubRepository(f.directory), {owner: 'example', repo: 'local-fixture'});
-  git(f.directory, ['remote', 'set-url', 'origin', 'https://attacker.invalid/example/local-fixture']);
-  assert.throws(() => githubRepository(f.directory), /GitHub origin/);
-  git(f.directory, ['remote', 'set-url', 'origin', 'https://github.com/example/local-fixture']);
-  const head = git(f.directory, ['rev-parse', 'HEAD']).trim();
-  assert.throws(() => collectLocal({...f, base: head, request: 'a', technical: {}}), /nonempty/);
-  git(f.directory, ['rm', 'src/renamed.js']);
-  git(f.directory, ['commit', '-qm', 'test: remove fixture handler']);
-  const removed = collectLocal({...f, request: 'a', technical: {}}).snapshot.files[0];
-  assert.equal(removed.status, 'removed'); assert.equal(removed.head_source, undefined);
-  assert.throws(() => assertUnchanged(f.directory, snapshot), /changed/);
-  fs.mkdirSync(path.join(f.directory, 'src'), {recursive: true});
-  fs.writeFileSync(path.join(f.directory, 'src/binary.js'), Buffer.from([0, 1]));
-  git(f.directory, ['add', '.']); git(f.directory, ['commit', '-qm', 'test: binary fixture']);
-  assert.throws(() => collectLocal({...f, request: 'a', technical: {}}), /Binary or oversized/);
-}));
 
-test('a changed source kind is rejected rather than followed as evidence', () => repository(f => {
-  fs.unlinkSync(path.join(f.directory, 'src/handler.js'));
-  fs.symlinkSync('../README.md', path.join(f.directory, 'src/handler.js'));
-  git(f.directory, ['add', '.']); git(f.directory, ['commit', '-qm', 'test: unsupported source kind']);
-  assert.throws(() => collectLocal({...f, request: 'a', technical: {}}), /Unsupported or unsafe/);
-}));
+test('githubRepository reads an explicit GitHub origin in either form and refuses any other host', () => {
+  repository();
+  assert.deepEqual(githubRepository(DIR), {owner: 'example', repo: 'local-fixture'});
+  state.origin = 'git@github.com:example/local-fixture.git';
+  assert.deepEqual(githubRepository(DIR), {owner: 'example', repo: 'local-fixture'});
+  state.origin = 'https://github.com/example/local-fixture';
+  assert.deepEqual(githubRepository(DIR), {owner: 'example', repo: 'local-fixture'});
+  state.origin = 'https://attacker.invalid/example/local-fixture';
+  assert.throws(() => githubRepository(DIR), /GitHub origin/);
+});
 
-test('config command, report and policy boundaries fail before execution', () => repository(f => {
-  const valid = JSON.parse(fs.readFileSync(path.join(f.directory, '.clouseau-local.json')));
-  for (const value of [{...valid, verification: []}, {...valid, verification: [[]]},
-    {...valid, verification: [['node', '']]}, {...valid, coverage: null},
-    {...valid, coverage: {...valid.coverage, report: '../report.json'}},
-    {...valid, coverage: {...valid.coverage, source_directory: '/outside'}},
-    {...valid, readme: '../README.md'}, {...valid, repository_policy: '/policy'}]) {
-    assert.throws(() => readLocalConfig(value), /Invalid local-only/);
-  }
-  fs.writeFileSync(path.join(f.directory, 'src/handler.js'), 'x'.repeat(300001));
-  git(f.directory, ['add', '.']); git(f.directory, ['commit', '-qm', 'test: oversized fixture']);
-  assert.throws(() => collectLocal({...f, request: 'a', technical: {}}), /Binary or oversized local evidence/);
-}));
+test('git runs one command in the repository and returns its text, and refuses another directory', () => {
+  repository();
+  assert.equal(git(DIR, ['status', '--porcelain']), '');
+  assert.equal(git(DIR, ['rev-parse', 'HEAD']).trim(), state.head);
+  assert.throws(() => git('/virtual/elsewhere', ['status']), /not a git repository/);
+});
 
-module.exports = {repository};
+test('SourceNotFound names the path and the structured reason', () => {
+  const error = new SourceNotFound('x/y.js');
+  assert.equal(error.reason, 'source_not_found'); assert.equal(error.path, 'x/y.js');
+  assert.equal(error.message, 'Path not found at the reviewed head: x/y.js');
+});
 
-test('local evidence can inspect the frozen public engine without a consumer CI checkout', t => repository(async f => {
-  const collected = collectLocal({directory: f.directory, base: f.base, request: 'Inspect the shared action.', technical: {fixture_only: true}, reviewerSha: 'e'.repeat(40)});
-  await collected.addSources(['.clouseau-ci/src/config.cjs']);
-  const source = Object.values(collected.snapshot.sources).find(item => item.path === '.clouseau-ci/src/config.cjs');
-  assert.equal(source.authority, 'untrusted'); assert.equal(source.kind, 'source');
-  assert.equal(source.content, fs.readFileSync(path.join(__dirname, 'config.cjs'), 'utf8'));
-  assert.equal(source.ref, 'e'.repeat(40));
-  const missing = collectLocal({directory: f.directory, base: f.base, request: 'Inspect.', technical: {}});
-  await assert.rejects(missing.addSources(['.clouseau-ci/src/config.cjs']), /Frozen reviewer identity/);
-  const read = fs.readFileSync;
-  for (const content of ['binary\0source', 'x'.repeat(300001)]) {
-    const unreadable = collectLocal({directory: f.directory, base: f.base, request: 'Inspect.', technical: {}, reviewerSha: 'e'.repeat(40)});
-    t.mock.method(fs, 'readFileSync', (filename, ...args) => filename === path.join(__dirname, 'config.cjs') ? Buffer.from(content) : read(filename, ...args));
-    await unreadable.addSources(['.clouseau-ci/src/config.cjs']);
-    t.mock.restoreAll();
-    assert.deepEqual(unreadable.snapshot.omitted_sources, [{path: '.clouseau-ci/src/config.cjs', reason: UNAVAILABLE}]);
-    assert.ok(!Object.values(unreadable.snapshot.sources).some(item => item.path === '.clouseau-ci/src/config.cjs'));
-  }
-}));
+test('assertUnchanged issues no receipt when the head moved or the checkout is dirty', () => {
+  const f = repository();
+  const {snapshot} = collectLocal({...f});
+  assertUnchanged(DIR, snapshot);
+  state.head = state.base;
+  assert.throws(() => assertUnchanged(DIR, snapshot), /changed/);
+  state.head = snapshot.head_sha; state.status = ' M src/handler.js\n';
+  assert.throws(() => assertUnchanged(DIR, snapshot), /changed/);
+});
 
-const UNAVAILABLE = 'not available as complete text within the evidence budget';
+test('gitContents answers the discovery calls from the commit, with GitHub 404 and listing shapes', async () => {
+  const f = repository({base: {...baseTree(), 'docs/guide.md': 'Guide\n', 'vendor.bin': 'x'.repeat(1048577)}});
+  const contents = gitContents(DIR);
+  const {data} = await contents.rest.git.getTree({tree_sha: f.base});
+  assert.equal(data.truncated, false);
+  assert.ok(data.tree.some(entry => entry.path === 'README.md' && entry.type === 'blob' && entry.size === Buffer.byteLength(baseTree()['README.md'])));
+  const readme = await contents.rest.repos.getContent({path: 'README.md', ref: f.base});
+  assert.equal(readme.data.encoding, 'base64');
+  assert.equal(Buffer.from(readme.data.content, 'base64').toString(), baseTree()['README.md']);
+  assert.deepEqual((await contents.rest.repos.getContent({path: 'docs', ref: f.base})).data, []);
+  assert.deepEqual((await contents.rest.repos.getContent({path: 'vendor.bin', ref: f.base})).data, {encoding: 'none', content: '', size: 1048577});
+  await assert.rejects(contents.rest.repos.getContent({path: 'missing.md', ref: f.base}), error => error.status === 404);
+  await assert.rejects(contents.rest.repos.getContent({path: 'README.md', ref: 'f'.repeat(40)}), error => error.status === 404);
+  state.failures.push(rest => (rest[0] === 'rev-parse' && rest.at(-1) === 'boom^{tree}' ? fatal('fatal: bad object boom', 128) : null));
+  await assert.rejects(contents.rest.git.getTree({tree_sha: 'boom'}), /bad object boom/);
+});
 
-test('a requested engine file that is not valid UTF-8 is omitted, and a valid one is returned unchanged, on both engine routes', () => repository(async f => {
-  const identity = ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid'];
-  fs.mkdirSync(path.join(f.directory, 'engine'));
-  fs.writeFileSync(path.join(f.directory, 'engine/bad.cjs'), Buffer.from([0x63, 0xff, 0xfe, 0x41]));
-  fs.writeFileSync(path.join(f.directory, 'engine/good.cjs'), 'valid text ✓');
-  git(f.directory, ['add', '.']); git(f.directory, [...identity, 'commit', '-qm', 'test: engine evidence bytes']);
-  const head = git(f.directory, ['rev-parse', 'HEAD']).trim();
-  // Working-tree route: the reviewed revision is the checkout, which holds the invalid bytes.
-  const working = collectLocal({directory: f.directory, base: f.base, request: 'Inspect.', technical: {}, reviewerSha: head, engineRoot: f.directory});
-  await working.addSources(['.clouseau-ci/engine/bad.cjs', '.clouseau-ci/engine/good.cjs']);
-  assert.deepEqual(working.snapshot.omitted_sources, [{path: '.clouseau-ci/engine/bad.cjs', reason: UNAVAILABLE}]);
-  assert.equal(Object.values(working.snapshot.sources).find(item => item.path === '.clouseau-ci/engine/good.cjs').content, 'valid text ✓');
-  // Committed-blob route: the requested historical revision is `head`, while the reviewed revision is the base.
-  const committed = collectLocal({directory: f.directory, base: f.base, request: 'Inspect.', technical: {}, reviewerSha: f.base, engineRoot: f.directory});
-  await committed.addSources([`.clouseau-ci/engine/bad.cjs@${head}`, `.clouseau-ci/engine/good.cjs@${head}`]);
-  assert.deepEqual(committed.snapshot.omitted_sources, [{path: `.clouseau-ci/engine/bad.cjs@${head}`, reason: UNAVAILABLE}]);
-  assert.equal(Object.values(committed.snapshot.sources).find(item => item.path === `.clouseau-ci/engine/good.cjs@${head}`).content, 'valid text ✓');
-}));
+test('collectLocal reads the immutable base contracts and the changed files, and leaves the checkout as it was', async () => {
+  const f = repository();
+  const {snapshot, localConfig, addSources} = collectLocal({...f, request: 'Reject missing input.', technical: {exact: true}});
+  assert.equal(snapshot.repository, 'example/local-fixture');
+  assert.equal(snapshot.number, 0); assert.equal(localConfig.version, 1);
+  assert.deepEqual(snapshot.paths, ['src/handler.js', 'src/new.js']);
+  assert.equal(snapshot.files.find(file => file.path === 'src/new.js').base_source, undefined);
+  assert.equal(snapshot.sources[`${f.base}:README.md`].authority, 'trusted');
+  assert.equal(snapshot.sources['local-request'].authority, 'untrusted');
+  assert.equal(snapshot.claims.title, 'fix: reject missing input');
+  assert.equal(snapshot.sources.verification.content, JSON.stringify({exact: true}));
+  assertUnchanged(DIR, snapshot);
+  await addSources(['AGENTS.md']);
+  await addSources(['AGENTS.md']);
+});
 
-for (const [name, content] of [['a 300,001-byte file', 'x'.repeat(300001)], ['a file containing a NUL byte', 'binary\0source']]) {
-  test(`a requested source that is ${name} is recorded as omitted and the rest of the request is still read`, () => repository(async f => {
-    const {snapshot, addSources} = collectLocal({...f, request: 'Reject missing input.', technical: {}});
-    assert.ok(!snapshot.paths.includes('vendor.js'));
-    await addSources(['vendor.js', 'test/handler.test.js']);
-    assert.deepEqual(snapshot.omitted_sources, [{path: 'vendor.js', reason: UNAVAILABLE}]);
-    assert.ok(!Object.values(snapshot.sources).some(source => source.path === 'vendor.js'));
-    assert.ok(snapshot.sources[`${snapshot.head_sha}:test/handler.test.js`]);
-    await assert.rejects(addSources(['../outside']), /Unsafe local evidence path/);
-  }, directory => fs.writeFileSync(path.join(directory, 'vendor.js'), content)));
-}
+test('collectLocal takes the claimed title and the CI configuration when they are given', () => {
+  const f = repository();
+  const ciConfig = {...CONFIG, verification: [['node', '--check']]};
+  const {snapshot} = collectLocal({...f, request: 'a', technical: {}, title: 'Reject missing input', ciConfig});
+  assert.equal(snapshot.claims.title, 'Reject missing input');
+  assert.equal(snapshot.config_digest, digest(ciConfig));
+  assert.equal(snapshot.local_config_digest, digest(CONFIG));
+});
 
-// A requested blob over the 2,000,000-byte read buffer is omitted with the same reason, not a raw ENOBUFS that aborts the review.
-test('a requested repository source over the 2,000,000-byte read buffer is recorded as omitted, and the digest stays valid', () => repository(async f => {
-  const {refresh} = require('./acceptance-sources.cjs');
+test('addSources refuses an invalid request and records a path absent at the head', async () => {
+  const f = repository();
   const {snapshot, addSources} = collectLocal({...f, request: 'Reject missing input.', technical: {}});
-  await addSources(['vendor.js', 'test/handler.test.js']);
-  assert.deepEqual(snapshot.omitted_sources, [{path: 'vendor.js', reason: UNAVAILABLE}]);
-  assert.ok(!Object.values(snapshot.sources).some(source => source.path === 'vendor.js'));
-  assert.ok(snapshot.sources[`${snapshot.head_sha}:test/handler.test.js`]);
-  assert.equal(snapshot.digest, refresh(structuredClone(snapshot)).digest);
-}, directory => fs.writeFileSync(path.join(directory, 'vendor.js'), 'x'.repeat(2000001))));
+  await assert.rejects(addSources('README.md'), /one to eight/);
+  await assert.rejects(addSources([]), /one to eight/);
+  await assert.rejects(addSources(Array.from({length: 9}, (_, index) => `file${index}.md`)), /one to eight/);
+  await assert.rejects(addSources(['README.md', 'README.md']), /one to eight/);
+  await assert.rejects(addSources(['../outside']), /Unsafe local evidence path/);
+  await addSources(['frontend/app/routes/radio-settings.test.tsx', 'README.md']);
+  await addSources(['frontend/app/routes/radio-settings.test.tsx']);
+  await addSources(['README.md']);
+  assert.deepEqual(snapshot.omitted_sources, [{path: 'frontend/app/routes/radio-settings.test.tsx', reason: 'not found at the head revision'}]);
+  assert.ok(snapshot.sources[`${state.head}:README.md`]);
+});
 
-// A changed file over the read buffer fails closed: it is never omitted. Binary content keeps the diff small, so the failing read
-// is the source read itself (the collectLocal catch rethrows it).
-test('a changed file over the 2,000,000-byte read buffer still fails closed', () => repository(f => {
-  fs.writeFileSync(path.join(f.directory, 'src/huge.bin'), Buffer.concat([Buffer.from([0]), Buffer.alloc(2000001, 'x')]));
-  git(f.directory, ['add', '.']); git(f.directory, ['commit', '-qm', 'feat: huge changed file']);
-  assert.throws(() => collectLocal({...f, request: 'a', technical: {}}), error => error.code === 'ENOBUFS');
-}));
+test('collectLocal refuses a dirty checkout, an empty change, an unsafe path and an unsupported change status', () => {
+  let f = repository({status: ' M README.md\n'});
+  assert.throws(() => collectLocal({...f, request: 'a', technical: {}}), /Commit the complete change/);
+  f = repository();
+  assert.throws(() => collectLocal({...f, base: state.head, request: 'a', technical: {}}), /nonempty/);
+  for (const [output, pattern] of [['M\0../evil\0', /Unsupported or unsafe/], ['R100\0src/handler.js\0../x\0', /Unsupported or unsafe/],
+    ['C100\0src/handler.js\0src/copy.js\0', /Unsupported or unsafe/], ['M\0.git/config\0', /Unsupported or unsafe/]]) {
+    state.nameStatus = output;
+    assert.throws(() => collectLocal({...f, request: 'a', technical: {}}), pattern, output);
+  }
+});
 
-test('a requested historical engine file over the read buffer is recorded as omitted, not a raw ENOBUFS', () => repository(async f => {
-  const engine = engineRepository();
-  try {
-    fs.writeFileSync(path.join(engine.root, 'large.cjs'), 'x'.repeat(300001));
-    const historical = engine.commit('historical engine');
-    fs.writeFileSync(path.join(engine.root, 'large.cjs'), 'small now');
-    const current = engine.commit('current engine');
-    const {snapshot, addSources} = collectLocal({directory: f.directory, base: f.base, request: 'Inspect.', technical: {fixture_only: true}, reviewerSha: current, engineRoot: engine.root});
-    const requested = `.clouseau-ci/large.cjs@${historical}`;
-    await addSources([requested]);
-    assert.deepEqual(snapshot.omitted_sources, [{path: requested, reason: UNAVAILABLE}]);
-    assert.ok(!Object.keys(snapshot.sources).some(id => id.includes('large.cjs')));
-  } finally { fs.rmSync(engine.root, {recursive: true, force: true}); }
-}));
+test('collectLocal records a renamed and a removed file with the base text they came from', () => {
+  const base = {...baseTree(), 'src/gone.js': 'module.exports = 0;\n'};
+  const head = revise(base, {'src/handler.js': null, 'src/renamed.js': base['src/handler.js'], 'src/gone.js': null, 'src/new.js': null});
+  const f = repository({base, head});
+  const {snapshot} = collectLocal({...f, request: 'Move the handler.', technical: {}});
+  const renamed = snapshot.files.find(file => file.path === 'src/renamed.js');
+  assert.equal(renamed.status, 'renamed');
+  assert.equal(snapshot.sources[renamed.base_source].path, 'src/handler.js');
+  assert.equal(snapshot.history.find(item => item.path === 'src/renamed.js').commits, `${f.base} feat: accept input`);
+  const removed = snapshot.files.find(file => file.path === 'src/gone.js');
+  assert.equal(removed.status, 'removed'); assert.equal(removed.head_source, undefined);
+  assert.equal(snapshot.sources[removed.base_source].content, 'module.exports = 0;\n');
+});
 
-test('a requested engine file the checkout lacks is an omitted source only from the expected engine checkout', t => repository(async f => {
-  const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'engine-absent-'));
-  try {
-    fs.writeFileSync(path.join(root, 'present.cjs'), 'present');
-    fs.mkdirSync(path.join(root, 'sparse')); fs.writeFileSync(path.join(root, 'sparse/tracked.cjs'), 'tracked');
-    git(root, ['init', '-q']); git(root, ['add', '.']);
-    git(root, ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'engine']);
-    const current = git(root, ['rev-parse', 'HEAD']).trim();
-    const collect = (reviewerSha, engineRoot) => collectLocal({directory: f.directory, base: f.base, request: 'Inspect.', technical: {fixture_only: true}, reviewerSha, engineRoot});
-    // The engine has no root package.json at its own revision: that is an omitted source, not a failed review.
-    const collected = collect(current, root);
-    await collected.addSources(['.clouseau-ci/package.json']);
-    assert.deepEqual(collected.snapshot.omitted_sources, [{path: '.clouseau-ci/package.json', reason: 'not found at the engine revision'}]);
-    // ENOENT is not evidence of absence: a root without Git metadata or at a different revision fails closed.
-    await assert.rejects(collect(current, path.join(root, 'no-such-checkout')).addSources(['.clouseau-ci/package.json']), /no Git metadata/);
-    await assert.rejects(collect('e'.repeat(40), root).addSources(['.clouseau-ci/package.json']), /Checked-out source differs/);
-    // A file the commit tracks but a clean sparse checkout left out is unreadable, never recorded as absent.
-    git(root, ['sparse-checkout', 'set', '--no-cone', '/present.cjs']);
-    const sparse = collect(current, root);
-    await assert.rejects(sparse.addSources(['.clouseau-ci/sparse/tracked.cjs']), /is in .* but missing from the checkout/);
-    assert.equal(sparse.snapshot.omitted_sources, undefined);
-    git(root, ['sparse-checkout', 'disable']);
-    // Any other read error still fails the review closed.
-    const read = fs.readFileSync;
-    t.mock.method(fs, 'readFileSync', (filename, ...args) => {
-      if (filename === path.join(root, 'package.json')) throw Object.assign(new Error('EACCES: permission denied'), {code: 'EACCES'});
-      return read(filename, ...args);
-    });
-    await assert.rejects(collect(current, root).addSources(['.clouseau-ci/package.json']), /EACCES/);
-    t.mock.restoreAll();
-  } finally {fs.rmSync(root, {recursive: true, force: true});}
-}));
+test('a README changed at the head is evidence, and a manifest of a resolver installation is read at the head', () => {
+  const f = repository({head: revise(baseTree(), {'README.md': 'Changed readme.\n', 'src/handler.js': NEW_HANDLER})});
+  const {snapshot} = collectLocal({...f, request: 'a', technical: {}});
+  assert.equal(snapshot.sources[`${state.head}:README.md`].authority, 'untrusted');
+  assert.equal(snapshot.sources[`${state.head}:README.md`].kind, 'source');
+  const base = baseTree();
+  delete base['AGENTS.md'];
+  const installed = repository({base});
+  const installation = {manifest: {files: [{path: 'src/handler.js'}, {path: 'README.md'}]}, comment_id: 9};
+  const result = collectLocal({...installed, request: 'Install.', technical: {}, installation});
+  assert.equal(result.snapshot.sources['installation-authorization'].path, `commits/${state.head}/comments/9`);
+  assert.equal(result.snapshot.sources[`${state.head}:src/handler.js`].authority, 'untrusted');
+  assert.equal(result.snapshot.sources[`${state.head}:README.md`].authority, 'trusted');
+  assert.equal(result.snapshot.sources[`${installed.base}:README.md`].authority, 'trusted');
+  assert.ok(!Object.values(result.snapshot.sources).some(source => source.path === 'AGENTS.md'));
+});
 
-test('resolver installation preloads its actual pinned bootstrap and the current engine as separate untrusted source', () => repository(f => {
-  const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'bootstrap-context-'));
-  try {
-    for (const entry of ['src', 'test', 'bin', 'skills', 'scripts']) fs.cpSync(path.join(__dirname, '..', entry), path.join(root, entry), {recursive: true});
-    for (const filename of ['action.yml', 'src/central-version.cjs', 'scripts/resolve/action.yml']) {
-      fs.mkdirSync(path.dirname(path.join(root, filename)), {recursive: true}); fs.writeFileSync(path.join(root, filename), `old ${filename}`);
-    }
-    git(root, ['init', '-q']); git(root, ['add', '.']);
-    git(root, ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'old bootstrap']);
-    const old = git(root, ['rev-parse', 'HEAD']).trim();
-    fs.writeFileSync(path.join(root, 'src/central-version.cjs'), 'new runtime engine'); git(root, ['add', '.']);
-    git(root, ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'new engine']);
-    const current = git(root, ['rev-parse', 'HEAD']).trim();
-    fs.mkdirSync(path.join(f.directory, '.github/workflows'), {recursive: true});
-    fs.writeFileSync(path.join(f.directory, '.github/workflows/ci.yml'), `jobs:\n  resolve:\n    steps:\n      - uses: gaulatti/clouseau/scripts/resolve@${old}\n`);
-    git(f.directory, ['add', '.']); git(f.directory, ['commit', '-qm', 'ci: install automatic resolver']);
-    const collected = collectLocal({...f, request: 'Install the reviewed bootstrap.', technical: {fixture_only: true}, reviewerSha: current, engineRoot: root});
-    const sources = Object.values(collected.snapshot.sources).filter(source => source.path.startsWith('.clouseau-ci/'));
-    assert.equal(sources.length, 27);
-    assert.ok(sources.some(source => source.path === '.clouseau-ci/test/automatic-upgrade-contract.mjs'));
-    assert.ok(sources.some(source => source.path === '.clouseau-ci/src/local-harness.cjs'));
-    assert.ok(sources.some(source => source.path === '.clouseau-ci/src/private-owner-merge.cjs'));
-    assert.equal(sources.find(source => source.path === '.clouseau-ci/src/central-version.cjs').content, 'new runtime engine');
-    assert.equal(sources.find(source => source.path === `.clouseau-ci/src/central-version.cjs@${old}`).content, 'old src/central-version.cjs');
-    assert.equal(sources.filter(source => source.ref === old).length, 2);
-    assert.ok(sources.every(source => source.kind === 'source' && source.authority === 'untrusted'));
-    assert.ok(collected.snapshot.paths.includes('.github/workflows/ci.yml'));
-    assert.ok(!collected.snapshot.paths.some(filename => filename.startsWith('.clouseau-ci/')));
-    assert.equal(git(root, ['rev-parse', 'HEAD']).trim(), current);
-    assertUnchanged(f.directory, collected.snapshot);
-  } finally {fs.rmSync(root, {recursive: true, force: true});}
-}));
-
-test('an ordinary edit of an already pinned workflow collects no engine source, so a two-line change stays small', () => repository(f => {
-  const pin = 'a'.repeat(40);
-  const workflow = path.join(f.directory, '.github/workflows/ci.yml');
-  fs.mkdirSync(path.dirname(workflow), {recursive: true});
-  fs.writeFileSync(workflow, `jobs:\n  resolve:\n    steps:\n      - uses: gaulatti/clouseau/scripts/resolve@${pin}\n      - run: echo one\n`);
-  git(f.directory, ['add', '.']); git(f.directory, ['commit', '-qm', 'ci: install automatic resolver']);
-  const base = git(f.directory, ['rev-parse', 'HEAD']).trim();
-  fs.writeFileSync(workflow, `jobs:\n  resolve:\n    steps:\n      - uses: gaulatti/clouseau/scripts/resolve@${pin}\n      - run: echo two\n`);
-  git(f.directory, ['commit', '-qam', 'ci: change an unrelated step']);
-  const {snapshot} = collectLocal({...f, base, request: 'Change one step.', technical: {fixture_only: true}, reviewerSha: 'b'.repeat(40)});
-  assert.deepEqual(Object.values(snapshot.sources).filter(source => source.path.startsWith('.clouseau-ci/')), []);
-  // Regression ceiling: this snapshot used to carry ~380 KB of engine source for any edit of a pinned workflow.
-  assert.ok(Buffer.byteLength(JSON.stringify(snapshot)) < 8000, 'a one-line workflow change keeps a small snapshot');
-}));
-
-test('a seeded engine file that a pinned legacy revision never had is skipped, while other seed failures still stop the review', () => repository(f => {
-  const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'legacy-context-'));
-  try {
-    for (const entry of ['src', 'test', 'bin', 'skills', 'scripts']) fs.cpSync(path.join(__dirname, '..', entry), path.join(root, entry), {recursive: true});
-    git(root, ['init', '-q']);
-    const commit = message => { git(root, ['add', '-A']); git(root, ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', message]); return git(root, ['rev-parse', 'HEAD']).trim(); };
-    for (const filename of ['src/config.cjs', 'src/policy.cjs', 'src/local-receipt.cjs']) fs.rmSync(path.join(root, filename));
-    fs.writeFileSync(path.join(root, 'action.yml'), 'old action');
-    fs.mkdirSync(path.join(root, 'scripts/resolve'), {recursive: true}); fs.writeFileSync(path.join(root, 'scripts/resolve/action.yml'), 'old bootstrap');
-    const old = commit('legacy engine without receipt, config or policy sources');
-    for (const filename of ['src/config.cjs', 'src/policy.cjs', 'src/local-receipt.cjs']) fs.cpSync(path.join(__dirname, '..', filename), path.join(root, filename));
-    const current = commit('current engine');
-    fs.mkdirSync(path.join(f.directory, '.github/workflows'), {recursive: true});
-    fs.writeFileSync(path.join(f.directory, '.github/workflows/ci.yml'),
-      `jobs:\n  resolve:\n    steps:\n      - uses: gaulatti/clouseau/scripts/resolve@${old}\n      - uses: gaulatti/clouseau@${old}\n`);
-    git(f.directory, ['add', '.']); git(f.directory, ['commit', '-qm', 'ci: migrate from the legacy pin']);
-    const collected = collectLocal({...f, request: 'Migrate the legacy pin.', technical: {fixture_only: true}, reviewerSha: current, engineRoot: root});
-    const paths = Object.values(collected.snapshot.sources).map(source => source.path);
-    assert.ok(paths.includes(`.clouseau-ci/action.yml@${old}`), 'files the legacy revision had are still seeded');
-    assert.ok(!paths.includes(`.clouseau-ci/src/local-receipt.cjs@${old}`), 'a file it never had is not evidence');
-    fs.writeFileSync(path.join(root, 'src/policy.cjs'), 'binary\0source'); commit('corrupt current seed');
-    assert.throws(() => collectLocal({...f, request: 'Migrate the legacy pin.', technical: {fixture_only: true}, reviewerSha: git(root, ['rev-parse', 'HEAD']).trim(), engineRoot: root}), /Binary or oversized/);
-  } finally {fs.rmSync(root, {recursive: true, force: true});}
-}));
-
-// ---- Dependency lockfiles (issue 65): the local review summarizes with the same code as the hosted review.
-
-const lockfixture = require('../test/fixtures/lockfiles.cjs');
-const {LOCKFILE_PATCH} = require('./lockfile-summary.cjs');
-
-const commitLockfile = (f, name, text) => {
-  fs.mkdirSync(path.dirname(path.join(f.directory, name)), {recursive: true});
-  fs.writeFileSync(path.join(f.directory, name), text);
-  git(f.directory, ['add', '.']); git(f.directory, ['commit', '-qm', `chore: update ${name}`]);
-};
-
-test('local collection replaces a changed lockfile with its derived summary and keeps package.json as source', () => repository(f => {
-  commitLockfile(f, 'package.json', '{"name":"fictional"}\n');
-  commitLockfile(f, 'package-lock.json', lockfixture.npmHead());
+test('local collection replaces a changed lockfile with its derived summary and keeps the manifest as source', () => {
+  const base = {...baseTree(), 'package.json': '{"name":"before"}\n', 'package-lock.json': lockfixture.npmBase()};
+  const f = repository({base, head: revise(base, {'package.json': '{"name":"fictional"}\n', 'package-lock.json': lockfixture.npmHead()})});
   const {snapshot} = collectLocal({...f, request: 'Update dependencies.', technical: {}});
   const item = snapshot.files.find(file => file.path === 'package-lock.json');
   const [id, source] = Object.entries(snapshot.sources).find(([, candidate]) => candidate.kind === 'lockfile-summary');
-  assert.deepEqual([item.lockfile, item.patch, item.head_source, item.base_source], [true, LOCKFILE_PATCH, id, undefined]);
+  assert.deepEqual([item.lockfile, item.patch, item.head_source, item.base_source], [true, LOCKFILE_PATCH, id, id]);
   assert.equal(source.authority, 'derived'); assert.equal(source.ref, snapshot.head_sha);
-  assert.match(source.content, /^base: absent$/m);
-  assert.equal(Object.values(snapshot.sources).filter(candidate => candidate.path === 'package-lock.json').length, 1);
   assert.equal(snapshot.files.find(file => file.path === 'package.json').head_source.endsWith(':package.json'), true);
-}, directory => fs.writeFileSync(path.join(directory, 'package.json'), '{"name":"before"}\n')));
+});
 
-test('local collection summarizes modified, removed and renamed lockfiles from exact blob bytes', () => repository(f => {
-  commitLockfile(f, 'package-lock.json', lockfixture.npmHead());
-  fs.renameSync(path.join(f.directory, 'uv.lock'), path.join(f.directory, 'tools/uv.lock'));
-  git(f.directory, ['rm', '-q', '--cached', 'uv.lock']); fs.rmSync(path.join(f.directory, 'go.sum'));
-  git(f.directory, ['add', '.']); git(f.directory, ['commit', '-qm', 'chore: move lockfiles']);
+test('local collection summarizes a removed and a renamed lockfile from their exact blob bytes', () => {
+  const base = {...baseTree(), 'package-lock.json': lockfixture.npmBase(), 'uv.lock': lockfixture.uvBase(), 'go.sum': 'example.com/mod v1.0.0 h1:abc=\n'};
+  const f = repository({base, head: revise(base, {'package-lock.json': lockfixture.npmHead(), 'uv.lock': null, 'tools/uv.lock': lockfixture.uvBase(), 'go.sum': null})});
   const {snapshot} = collectLocal({...f, request: 'Move lockfiles.', technical: {}});
-  const summaries = Object.values(snapshot.sources).filter(source => source.kind === 'lockfile-summary');
-  assert.deepEqual(summaries.map(source => source.path).sort(), ['go.sum', 'package-lock.json', 'tools/uv.lock']);
+  const summaries = Object.values(snapshot.sources).filter(source => source.kind === 'lockfile-summary').map(source => source.path).sort();
+  assert.deepEqual(summaries, ['go.sum', 'package-lock.json', 'tools/uv.lock']);
   const removed = snapshot.files.find(file => file.path === 'go.sum');
-  assert.deepEqual([removed.head_source, snapshot.sources[removed.base_source].ref], [undefined, snapshot.base_sha]);
+  assert.deepEqual([removed.head_source, snapshot.sources[removed.base_source].ref], [undefined, f.base]);
   assert.equal(snapshot.files.find(file => file.path === 'tools/uv.lock').status, 'renamed');
-  assert.match(summaries.find(source => source.path === 'package-lock.json').content, /RISK\[downgrade\] CHANGED semver/);
-}, directory => {
-  fs.mkdirSync(path.join(directory, 'tools'));
-  fs.writeFileSync(path.join(directory, 'package-lock.json'), lockfixture.npmBase());
-  fs.writeFileSync(path.join(directory, 'uv.lock'), lockfixture.uvBase());
-  fs.writeFileSync(path.join(directory, 'go.sum'), 'example.com/mod v1.0.0 h1:abc=\n');
-}));
+});
 
-test('a lockfile that cannot be summarized locally keeps raw evidence, and an unreadable one fails with the specific reason', () => repository(f => {
-  commitLockfile(f, 'Cargo.lock', 'version = 2\n');
+test('a lockfile that cannot be summarized keeps its raw evidence, and an unreadable one fails with the specific reason', () => {
+  const f = repository({head: revise(baseTree(), {'Cargo.lock': 'version = 2\n'})});
   const {snapshot} = collectLocal({...f, request: 'a', technical: {}});
   assert.deepEqual(snapshot.lockfile_failures, [{path: 'Cargo.lock', reason: 'unsupported_version'}]);
   assert.equal(snapshot.files.find(file => file.path === 'Cargo.lock').lockfile, undefined);
-  assert.equal(snapshot.sources[`${snapshot.head_sha}:Cargo.lock`].content, 'version = 2\n');
-  commitLockfile(f, 'Cargo.lock', `version = 2\n${'#'.repeat(310000)}\n`);
-  assert.throws(() => collectLocal({...f, request: 'a', technical: {}}), error => error.lockfile?.reason === 'unsupported_version' && /Cargo\.lock/.test(error.message));
-}, directory => fs.writeFileSync(path.join(directory, 'Cargo.lock'), 'version = 3\n')));
+  assert.equal(snapshot.sources[`${state.head}:Cargo.lock`].content, 'version = 2\n');
+  const huge = repository({head: revise(baseTree(), {'yarn.lock': `# yarn lockfile v1\n${'#'.repeat(1100000)}\n`})});
+  assert.throws(() => collectLocal({...huge, request: 'a', technical: {}}), error => error.lockfile?.reason === 'too_large');
+  const invalid = repository({head: revise(baseTree(), {'yarn.lock': Buffer.from([0x23, 0xff, 0xfe, 0x0a])})});
+  assert.deepEqual(collectLocal({...invalid, request: 'a', technical: {}}).snapshot.lockfile_failures, [{path: 'yarn.lock', reason: 'not_text'}]);
+});
 
-test('local lockfile bytes over the bound or not UTF-8 fail closed with specific reasons', () => repository(f => {
-  commitLockfile(f, 'yarn.lock', `# yarn lockfile v1\n${'#'.repeat(1100000)}\n`);
-  assert.throws(() => collectLocal({...f, request: 'a', technical: {}}), error => error.lockfile?.reason === 'too_large');
-  commitLockfile(f, 'yarn.lock', Buffer.from([0x23, 0xff, 0xfe, 0x0a]));
-  assert.deepEqual(collectLocal({...f, request: 'a', technical: {}}).snapshot.lockfile_failures, [{path: 'yarn.lock', reason: 'not_text'}]);
-}, directory => fs.writeFileSync(path.join(directory, 'yarn.lock'), '# yarn lockfile v1\n')));
+test('a lockfile failure followed by a raw read that cannot be used reports the lockfile reason', () => {
+  const oversized = repository({head: revise(baseTree(), {'Cargo.lock': `version = 3\n${'#'.repeat(LARGE)}\n`})});
+  assert.throws(() => collectLocal({...oversized, request: 'a', technical: {}}), error => error.lockfile?.reason === 'too_large');
+  const binary = repository({head: revise(baseTree(), {'Cargo.lock': 'version = 3\n\0'})});
+  assert.throws(() => collectLocal({...binary, request: 'a', technical: {}}), error => error.lockfile?.reason === 'not_text');
+  const unrelated = repository({head: revise(baseTree(), {'Cargo.lock': 'version = 2\n'})});
+  state.failures.push(rest => (rest[0] === 'diff' && rest.at(-1) === 'Cargo.lock' ? Object.assign(new Error('diff exploded'), {code: 'EIO'}) : null));
+  assert.throws(() => collectLocal({...unrelated, request: 'a', technical: {}}), /diff exploded/);
+});
 
-test('a git failure while reading a lockfile blob is not mistaken for a lockfile problem', () => repository(f => {
-  commitLockfile(f, 'go.sum', 'example.com/mod v1.0.0 h1:abc=\n');
-  const real = require('node:child_process').execFileSync;
-  const cp = require('node:child_process');
-  cp.execFileSync = (command, args, options) => {
-    if (args.includes('show') && String(args.at(-1)).endsWith(':go.sum')) throw Object.assign(new Error('git exploded'), {code: 'EIO'});
-    return real(command, args, options);
-  };
-  try { assert.throws(() => collectLocal({...f, request: 'a', technical: {}}), /git exploded/); } finally { cp.execFileSync = real; }
-}, directory => fs.writeFileSync(path.join(directory, 'go.sum'), '')));
+test('a git failure while reading a lockfile blob is not mistaken for a lockfile problem', () => {
+  const f = repository({base: {...baseTree(), 'go.sum': 'example.com/mod v1.0.0 h1:abc=\n'}, head: revise(baseTree(), {'go.sum': 'example.com/mod v1.0.1 h1:abc=\n'})});
+  state.failures.push(rest => (rest[0] === 'show' && rest[1].endsWith(':go.sum') ? Object.assign(new Error('git exploded'), {code: 'EIO'}) : null));
+  assert.throws(() => collectLocal({...f, request: 'a', technical: {}}), /git exploded/);
+});
 
-// The shape of the Alcantara song-similarity change that stopped at "Complete review evidence exceeds the
-// source budget": 30 files (17 added, 13 modified, one of them a workflow carrying a Clouseau pin), about
-// 150 KB of diff, 48 KB of contracts and an 11 KB verification record. Source sizes follow the real files.
-test('a large, mostly new change with a pinned workflow fits the evidence budget with every changed file complete', () => repository(f => {
-  const {evidenceSize, BUDGET, refresh} = require('./acceptance-sources.cjs');
-  const {patchOf} = require('./acceptance.cjs');
-  const text = (size, seed) => {
-    let out = ''; for (let i = 0; out.length < size; i++) out += `export const value${seed}_${i} = compute(${i}, '${seed}', { retries: ${i % 7}, label: "item-${i}" });\n`;
-    return out.slice(0, size - 1) + '\n';
-  };
-  const pin = 'a'.repeat(40);
-  const added = [2300, 19000, 24000, 9000, 10000, 12000, 7000, 4000, 5000, 2000, 8000, 2000, 250, 1900, 6000, 3000];
-  const modified = [63000, 45000, 23000, 20000, 15000, 12000, 10000, 9000, 8000, 7000, 6000, 5000];
-  const write = (name, content) => { fs.mkdirSync(path.dirname(path.join(f.directory, name)), {recursive: true}); fs.writeFileSync(path.join(f.directory, name), content); };
-  const commit = message => { git(f.directory, ['add', '.']); git(f.directory, ['commit', '-qm', message]); };
-  modified.forEach((size, i) => write(`backend/m${i}.ts`, text(size, `m${i}`)));
-  write('AGENTS.md', text(26000, 'agents')); write('README.md', text(22000, 'readme'));
-  write('.github/workflows/ci.yml', `steps:\n  - uses: gaulatti/clouseau/scripts/resolve@${'b'.repeat(40)}\n    image: postgres:17\n`);
-  commit('chore: base');
-  const base = git(f.directory, ['rev-parse', 'HEAD']).trim();
-  modified.forEach((size, i) => write(`backend/m${i}.ts`, text(size, `m${i}`).replace('value', 'changed')));
-  write('.github/workflows/ci.yml', `steps:\n  - uses: gaulatti/clouseau/scripts/resolve@${pin}\n    image: pgvector\n`);
-  added.forEach((size, i) => write(`backend/a${i}.ts`, text(size, `a${i}`)));
-  write('backend/no-newline.ts', 'export const last = 1;');
-  write('backend/empty.ts', '');
-  commit('feat: add similarity');
-  const files = git(f.directory, ['diff', '--name-only', base, 'HEAD']).trim().split('\n');
-  assert.ok(files.length >= 30);
-  const technical = {pad: 'x'.repeat(11000)};
-  // The same change collected the way the engine did before: whole patches and an unbounded seed.
-  const collected = collectLocal({directory: f.directory, base, request: 'Add song similarity.', technical, reviewerSha: pin});
-  const snapshot = collected.snapshot;
-  assert.ok(evidenceSize(snapshot) <= BUDGET);
-  const elided = snapshot.files.filter(file => file.patch_body === 'head_source');
-  assert.equal(elided.length, added.length + 1);
-  const restored = elided.reduce((sum, file) => sum + patchOf(snapshot, file).length - file.patch.length, 0);
-  assert.ok(evidenceSize(snapshot) + restored > BUDGET - 150000, 'without the compact patches this change leaves no room for the seed');
-  // Every changed file keeps its patch, head source and base source: nothing a reviewer judges is dropped.
-  for (const file of snapshot.files) {
-    assert.ok(file.patch.length > 0);
-    if (file.status !== 'removed') assert.ok(snapshot.sources[file.head_source].content.length >= 0);
-    if (file.status !== 'added') assert.ok(snapshot.sources[file.base_source].content.length > 0);
-  }
-  const empty = snapshot.files.find(file => file.path === 'backend/empty.ts');
-  assert.equal(empty.patch_body, undefined);
-  const lone = snapshot.files.find(file => file.path === 'backend/no-newline.ts');
-  assert.equal(lone.patch_body, 'head_source');
-  assert.equal(patchOf(snapshot, lone), git(f.directory, ['diff', '--no-ext-diff', '--no-textconv', base, 'HEAD', '--', 'backend/no-newline.ts']));
-  const whole = snapshot.files.find(file => file.path === 'backend/a0.ts');
-  assert.equal(patchOf(snapshot, whole), git(f.directory, ['diff', '--no-ext-diff', '--no-textconv', base, 'HEAD', '--', 'backend/a0.ts']));
-  const modifiedFile = snapshot.files.find(file => file.path === 'backend/m0.ts');
-  assert.equal(patchOf(snapshot, modifiedFile), modifiedFile.patch);
-  // The optional engine seed beyond the reserve is stated as omitted instead of failing the review.
-  assert.ok(snapshot.omitted_sources.length > 0);
-  assert.ok(snapshot.omitted_sources.every(item => item.path.startsWith('.clouseau-ci/') && /evidence budget/.test(item.reason)));
-  // A reviewer's later request still fits the room that was kept.
-  return collected.addSources(['backend/a1.ts']).then(() => refresh(snapshot));
-}));
+test('an added file is compacted only when its patch rebuilds from the head text', () => {
+  let f = repository();
+  let {snapshot} = collectLocal({...f, request: 'a', technical: {}});
+  assert.equal(snapshot.files.find(file => file.path === 'src/new.js').patch_body, 'head_source');
+  f = repository();
+  state.odd.add('src/new.js');
+  ({snapshot} = collectLocal({...f, request: 'a', technical: {}}));
+  assert.equal(snapshot.files.find(file => file.path === 'src/new.js').patch_body, undefined);
+  f = repository({head: revise(baseTree(), {'src/empty.js': ''})});
+  ({snapshot} = collectLocal({...f, request: 'a', technical: {}}));
+  assert.equal(snapshot.files.find(file => file.path === 'src/empty.js').patch_body, undefined);
+});
 
-test('an unbounded collection reads files and patches of any size whole, and the default collection still refuses them', () => repository(f => {
-  const {evidenceSize, BUDGET, refresh} = require('./acceptance-sources.cjs');
-  const {patchOf} = require('./acceptance.cjs');
-  const lines = size => Array.from({length: size}, (_, index) => `export const value${index} = ${index};`).join('\n') + '\n';
-  fs.writeFileSync(path.join(f.directory, 'src/huge.js'), lines(40000));
-  fs.writeFileSync(path.join(f.directory, 'src/handler.js'), lines(100000));
-  git(f.directory, ['add', '.']); git(f.directory, ['commit', '-qm', 'feat: very large files']);
-  // A file of about 1.4 MB: far over the 300,000 byte file bound and the 2,000,000 byte patch bound together.
-  assert.ok(fs.statSync(path.join(f.directory, 'src/handler.js')).size > 3000000);
-  assert.throws(() => collectLocal({...f, request: 'a', technical: {}}), /oversized|ENOBUFS/);
-  const {snapshot, addSources} = collectLocal({...f, request: 'Large.', technical: {}, unbounded: true});
-  const huge = snapshot.files.find(file => file.path === 'src/huge.js');
-  assert.equal(snapshot.sources[huge.head_source].content, lines(40000));
-  assert.equal(patchOf(snapshot, huge), git(f.directory, ['diff', '--no-ext-diff', '--no-textconv', f.base, 'HEAD', '--', 'src/huge.js'], undefined, Infinity));
-  const handler = snapshot.files.find(file => file.path === 'src/handler.js');
-  assert.ok(handler.patch.length > 2000000);
-  assert.ok(evidenceSize(snapshot) > BUDGET, 'the combined snapshot is not capped');
-  assert.equal(snapshot.digest, refresh(structuredClone(snapshot), Number.MAX_SAFE_INTEGER).digest);
-  // A request for more sources is not capped either; binary evidence still fails closed.
-  return addSources(['AGENTS.md']).then(() => {
-    fs.writeFileSync(path.join(f.directory, 'src/binary.js'), Buffer.from([0, 1]));
-    git(f.directory, ['add', '.']); git(f.directory, ['commit', '-qm', 'test: binary fixture']);
-    assert.throws(() => collectLocal({...f, request: 'a', technical: {}, unbounded: true}), /Binary or oversized/);
-  });
-}));
-
-test('an unbounded collection keeps the optional engine seed whatever the size of the change', () => repository(f => {
-  fs.writeFileSync(path.join(f.directory, 'src/handler.js'), `${'x'.repeat(1000000)}\n`);
-  git(f.directory, ['add', '.']); git(f.directory, ['commit', '-qm', 'feat: large']);
-  const {snapshot} = collectLocal({...f, request: 'a', technical: {}, unbounded: true, reviewerSha: 'e'.repeat(40)});
-  assert.equal(snapshot.omitted_sources, undefined);
-}));
-
-test('a requested path absent at the head is recorded as omitted evidence, not a git failure', () => repository(async f => {
+test('a changed file over the read buffer or a binary changed file fails closed, and a requested one is omitted with its reason', async () => {
+  const large = repository({head: revise(baseTree(), {'src/huge.bin': 'x'.repeat(LARGE)})});
+  assert.throws(() => collectLocal({...large, request: 'a', technical: {}}), error => error.code === 'ENOBUFS');
+  const binary = repository({head: revise(baseTree(), {'src/bin.dat': 'a\0b'})});
+  assert.throws(() => collectLocal({...binary, request: 'a', technical: {}}), /Binary or oversized/);
+  const base = {...baseTree(), 'vendor.js': 'x'.repeat(300001), 'vendor.bin': 'a\0b', 'vendor.big': 'x'.repeat(LARGE)};
+  const f = repository({base});
   const {snapshot, addSources} = collectLocal({...f, request: 'Reject missing input.', technical: {}});
-  await addSources(['frontend/app/routes/radio-settings.test.tsx', 'README.md']);
-  await addSources(['frontend/app/routes/radio-settings.test.tsx']);
-  assert.deepEqual(snapshot.omitted_sources, [{path: 'frontend/app/routes/radio-settings.test.tsx', reason: 'not found at the head revision'}]);
-  assert.ok(Object.keys(snapshot.sources).some(id => id.endsWith(':README.md')));
-  const error = new SourceNotFound('x/y.js');
-  assert.equal(error.reason, 'source_not_found'); assert.equal(error.path, 'x/y.js');
-}));
+  await addSources(['vendor.js', 'vendor.bin', 'vendor.big', 'test/handler.test.js']);
+  assert.deepEqual(snapshot.omitted_sources, [{path: 'vendor.js', reason: UNAVAILABLE}, {path: 'vendor.bin', reason: UNAVAILABLE}, {path: 'vendor.big', reason: UNAVAILABLE}]);
+  assert.ok(snapshot.sources[`${state.head}:test/handler.test.js`]);
+  await assert.rejects(addSources(['../outside']), /Unsafe local evidence path/);
+});
 
-// ---- Engine absence (clouseau#273): what the engine commit lacks is answered from the commit, never the working tree.
+test('a requested source that would take the evidence past its budget is omitted, and a source already held is not counted twice', async () => {
+  const big = 'x'.repeat(299900);
+  const base = {...baseTree(), 'vendor.txt': big};
+  const f = repository({base, head: revise(base, {'src/a.txt': big, 'src/b.txt': big})});
+  const {snapshot, addSources} = collectLocal({...f, request: 'a', technical: {}});
+  await addSources(['src/a.txt']);
+  assert.equal(snapshot.omitted_sources, undefined);
+  await addSources(['vendor.txt']);
+  assert.deepEqual(snapshot.omitted_sources.map(item => item.path), ['vendor.txt']);
+  assert.ok(!Object.values(snapshot.sources).some(source => source.path === 'vendor.txt'));
+});
 
-const engineRepository = () => {
-  const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'engine-commits-'));
-  git(root, ['init', '-q']);
-  const commit = message => {
-    git(root, ['add', '-A']);
-    git(root, ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', message]);
-    return git(root, ['rev-parse', 'HEAD']).trim();
-  };
-  return {root, commit};
-};
+test('an unbounded collection keeps files and patches of any size, and the default collection still refuses them', async () => {
+  const big = `${'x'.repeat(2100000)}\n`;
+  const f = repository({head: revise(baseTree(), {'src/huge.js': big})});
+  assert.throws(() => collectLocal({...f, request: 'a', technical: {}}), error => error.code === 'ENOBUFS' || /oversized/.test(error.message));
+  const {snapshot, addSources} = collectLocal({...f, request: 'Large.', technical: {}, unbounded: true});
+  assert.equal(snapshot.sources[snapshot.files.find(file => file.path === 'src/huge.js').head_source].content, big);
+  assert.ok(JSON.stringify(snapshot).length > 900000, 'the combined snapshot is not capped');
+  await addSources(['README.md']);
+  const binary = repository({head: revise(baseTree(), {'src/bin.dat': 'a\0b'})});
+  assert.throws(() => collectLocal({...binary, request: 'a', technical: {}, unbounded: true}), /Binary or oversized/);
+});
 
-const pinWorkflow = f => {
-  fs.mkdirSync(path.join(f.directory, '.github/workflows'), {recursive: true});
-  fs.writeFileSync(path.join(f.directory, '.github/workflows/ci.yml'), 'jobs:\n  resolve:\n    steps:\n      - uses: gaulatti/clouseau/scripts/resolve@main\n');
-  git(f.directory, ['add', '.']); git(f.directory, ['commit', '-qm', 'ci: install automatic resolver']);
-};
+test('a requested engine file is read from the reviewed engine, and an absent or unreadable one is handled by its reason', async () => {
+  const f = repository();
+  engine.files.set('.clouseau-ci/src/config.cjs', 'engine config');
+  engine.errors.set('.clouseau-ci/src/denied.cjs', Object.assign(new Error('EACCES: permission denied'), {code: 'EACCES'}));
+  const {snapshot, addSources} = collectLocal({...f, request: 'Inspect.', technical: {fixture_only: true}, reviewerSha: ENGINE});
+  await addSources(['.clouseau-ci/src/config.cjs', '.clouseau-ci/src/absent.cjs']);
+  const source = snapshot.sources[`engine:${ENGINE}:src/config.cjs`];
+  assert.deepEqual([source.content, source.authority, source.kind, source.path, source.ref], ['engine config', 'untrusted', 'source', '.clouseau-ci/src/config.cjs', ENGINE]);
+  assert.deepEqual(snapshot.omitted_sources, [{path: '.clouseau-ci/src/absent.cjs', reason: 'not found at the engine revision'}]);
+  await assert.rejects(addSources(['.clouseau-ci/src/denied.cjs']), /EACCES/);
+  assert.equal(engine.reads[0].root, path.join(__dirname, '..'), 'the engine root defaults to this checkout');
+});
 
-test('an explicit request at a historical engine revision records a path absent from that commit and reads one the commit has', () => repository(async f => {
-  const engine = engineRepository();
-  try {
-    fs.writeFileSync(path.join(engine.root, 'shared.cjs'), 'shared at the historical revision');
-    const historical = engine.commit('historical engine');
-    fs.writeFileSync(path.join(engine.root, 'shared.cjs'), 'shared at the current revision');
-    fs.writeFileSync(path.join(engine.root, 'added-later.cjs'), 'added after the historical revision');
-    const current = engine.commit('current engine');
-    const {snapshot, addSources} = collectLocal({directory: f.directory, base: f.base, request: 'Inspect.', technical: {fixture_only: true}, reviewerSha: current, engineRoot: engine.root});
-    // The working tree holds added-later.cjs, but the historical commit does not: absence is answered from the commit.
-    assert.ok(fs.existsSync(path.join(engine.root, 'added-later.cjs')));
-    await addSources([`.clouseau-ci/added-later.cjs@${historical}`]);
-    assert.deepEqual(snapshot.omitted_sources, [{path: `.clouseau-ci/added-later.cjs@${historical}`, reason: 'not found at the engine revision'}]);
-    assert.ok(!Object.keys(snapshot.sources).some(id => id.includes('added-later.cjs')));
-    // A path that IS in that commit is read at that commit, not omitted and not taken from the current revision.
-    await addSources([`.clouseau-ci/shared.cjs@${historical}`]);
-    const source = snapshot.sources[`engine:${historical}:shared.cjs`];
-    assert.equal(source.content, 'shared at the historical revision');
-    assert.equal(source.ref, historical); assert.equal(source.path, `.clouseau-ci/shared.cjs@${historical}`);
-    assert.equal(snapshot.omitted_sources.length, 1);
-    // The same added file requested at the current revision exists there, so it is read: the revision decides.
-    await addSources(['.clouseau-ci/added-later.cjs']);
-    assert.equal(snapshot.sources[`engine:${current}:added-later.cjs`].content, 'added after the historical revision');
-    assert.equal(snapshot.omitted_sources.length, 1);
-  } finally { fs.rmSync(engine.root, {recursive: true, force: true}); }
-}));
+test('engine seeds the revision lacks are skipped, those kept within the budget stay, and those beyond it are omitted', () => {
+  const f = repository();
+  engine.seeds = ['.clouseau-ci/src/absent.cjs', '.clouseau-ci/src/config.cjs'];
+  engine.files.set('.clouseau-ci/src/config.cjs', 'seed config');
+  const kept = collectLocal({...f, request: 'a', technical: {}, reviewerSha: ENGINE});
+  assert.equal(kept.snapshot.omitted_sources, undefined);
+  assert.equal(kept.snapshot.sources[`engine:${ENGINE}:src/config.cjs`].content, 'seed config');
+  engine.seeds = ['.clouseau-ci/src/denied.cjs'];
+  engine.errors.set('.clouseau-ci/src/denied.cjs', Object.assign(new Error('EACCES: permission denied'), {code: 'EACCES'}));
+  assert.throws(() => collectLocal({...f, request: 'a', technical: {}, reviewerSha: ENGINE}), /EACCES/);
+  const big = 'x'.repeat(260000);
+  const crowded = repository({head: revise(baseTree(), {'src/a.txt': big, 'src/b.txt': big, 'src/c.txt': big})});
+  engine.seeds = ['.clouseau-ci/src/config.cjs', '.clouseau-ci/action.yml'];
+  engine.files.set('.clouseau-ci/src/config.cjs', 'seed config');
+  engine.files.set('.clouseau-ci/action.yml', 'seed action');
+  const omitted = collectLocal({...crowded, request: 'a', technical: {}, reviewerSha: ENGINE});
+  assert.deepEqual(omitted.snapshot.omitted_sources.map(item => item.path), ['.clouseau-ci/src/config.cjs', '.clouseau-ci/action.yml']);
+  const unbounded = collectLocal({...crowded, request: 'a', technical: {}, reviewerSha: ENGINE, unbounded: true});
+  assert.equal(unbounded.snapshot.omitted_sources, undefined);
+});
 
-test('a current-engine seed path absent from the commit is skipped as optional', () => repository(f => {
-  const engine = engineRepository();
-  try {
-    fs.mkdirSync(path.join(engine.root, 'src'));
-    fs.writeFileSync(path.join(engine.root, 'src/config.cjs'), 'seeded config');
-    fs.writeFileSync(path.join(engine.root, 'action.yml'), 'seeded action');
-    const current = engine.commit('current engine without a receipt source');
-    pinWorkflow(f);
-    const {snapshot} = collectLocal({directory: f.directory, base: f.base, request: 'Pin the resolver.', technical: {fixture_only: true}, reviewerSha: current, engineRoot: engine.root});
-    const paths = Object.values(snapshot.sources).map(source => source.path);
-    // Seed paths the commit has are read; the seed paths it lacks (src/local-receipt.cjs among them) are skipped, not failures.
-    assert.deepEqual(paths.filter(filename => filename.startsWith('.clouseau-ci/')).sort(), ['.clouseau-ci/action.yml', '.clouseau-ci/src/config.cjs']);
-    assert.equal(snapshot.sources[`engine:${current}:src/config.cjs`].content, 'seeded config');
-    assert.ok(!paths.includes('.clouseau-ci/src/local-receipt.cjs'));
-    assert.equal(snapshot.omitted_sources, undefined);
-  } finally { fs.rmSync(engine.root, {recursive: true, force: true}); }
-}));
+test('a requested engine file the reviewed revision holds absent is recorded as omitted, not read from another revision', async () => {
+  const f = repository();
+  const {snapshot, addSources} = collectLocal({...f, request: 'Inspect.', technical: {}, reviewerSha: ENGINE});
+  await addSources(['.clouseau-ci/src/new-later.cjs']);
+  assert.deepEqual(snapshot.omitted_sources, [{path: '.clouseau-ci/src/new-later.cjs', reason: 'not found at the engine revision'}]);
+});
 
-test('a current-engine seed path the commit has but a sparse checkout lacks fails closed instead of being skipped', () => repository(f => {
-  const engine = engineRepository();
-  try {
-    fs.mkdirSync(path.join(engine.root, 'src'));
-    fs.writeFileSync(path.join(engine.root, 'src/config.cjs'), 'seeded config');
-    fs.writeFileSync(path.join(engine.root, 'src/policy.cjs'), 'tracked but sparse');
-    const current = engine.commit('current engine');
-    git(engine.root, ['sparse-checkout', 'set', '--no-cone', '/*', '!/src/policy.cjs']);
-    assert.ok(!fs.existsSync(path.join(engine.root, 'src/policy.cjs')), 'the sparse checkout left the tracked file out');
-    assert.ok(git(engine.root, ['ls-tree', current, '--', 'src/policy.cjs']).includes('src/policy.cjs'), 'the commit still tracks it');
-    assert.equal(git(engine.root, ['status', '--porcelain', '--untracked-files=all']).trim(), '');
-    pinWorkflow(f);
-    assert.throws(() => collectLocal({directory: f.directory, base: f.base, request: 'Pin the resolver.', technical: {fixture_only: true}, reviewerSha: current, engineRoot: engine.root}),
-      error => error.code !== 'ENGINE_PATH_ABSENT' && /Engine file src\/policy\.cjs is in .* but missing from the checkout/.test(error.message));
-  } finally { fs.rmSync(engine.root, {recursive: true, force: true}); }
-}));
+test('a lockfile whose bytes cannot be read within the limit fails closed for the raw file too', () => {
+  const f = repository({head: revise(baseTree(), {'Cargo.lock': `version = 3\n${'#'.repeat(LARGE)}\n`})});
+  assert.throws(() => collectLocal({...f, request: 'a', technical: {}}), error => error.lockfile?.reason === 'too_large');
+});
+
+// ---- Mocked branches of the remaining helpers.
+
+test('readLocalConfig accepts the opt-in review settings only in their named forms', () => {
+  for (const value of [{...timed, review_reuse: 'outcome'}, {...timed, review_history: 'pull_request'}]) assert.equal(readLocalConfig(value), value);
+  assert.throws(() => readLocalConfig({...timed, review_reuse: true}), /review_reuse must be "outcome"/);
+  assert.throws(() => readLocalConfig({...timed, review_history: 'other'}), /review_history must be "pull_request"/);
+});
+
+test('readLocalConfig refuses malformed recipes and paths before any command runs', () => {
+  for (const value of [{...timed, version: 3}, {...timed, base_branch: 'main; rm'}, {...timed, readme: '/README.md'}, {...timed, repository_policy: '../AGENTS.md'},
+    {...timed, verification: 'npm test'}, {...timed, verification: []}, {...timed, verification: ['npm test']}, {...timed, verification: [[]]},
+    {...timed, verification: [['npm', 1]]}, {...timed, verification: [['npm', '']]}, {...timed, coverage: null}]) {
+    assert.throws(() => readLocalConfig(value), /Invalid local-only/, JSON.stringify(value.verification));
+  }
+});
