@@ -72,6 +72,24 @@ Adding a third dot reporter produces a real Node22 listener warning, so live
 dots are deliberately avoided without suppressing warnings or changing limits.
 Compact successful reporting does not change the tests executed or any gate.
 
+## Test file naming and CI selection
+
+CI runs only unit tests. A unit test file is `*.test.cjs` and mocks every
+dependency it uses (database, cache, HTTP and API clients, queues, and network
+or filesystem services, with clocks where relevant); a unit test may write a
+temporary directory it removes afterwards. The workflow and
+`scripts/verify-coverage` select `src/*.test.cjs` only.
+
+Tests that touch a real database, cache, HTTP or queue client, or that read
+committed native coverage output or run a real coverage tool, are integration
+tests. They are named by convention `*.int.spec.cjs` (the fleet CI/CD standard
+also lists `*.db.spec.*`, `*.http.spec.*`, `*.tenancy.spec.*` and
+`test/integration/`). No workflow invokes them. Their code stays in the
+repository so a maintainer can run them with `node --test <file>`. For example,
+`src/coverage-gate.int.spec.cjs` reads the committed coverage.py and Go profiles
+under `test/fixtures`; `src/coverage-gate.test.cjs` covers the same gate
+branches with inline data.
+
 ## Hosted retention and cleanup
 
 The existing CI verification job uploads the complete per-run directory as

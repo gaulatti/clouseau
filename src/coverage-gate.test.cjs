@@ -8,10 +8,33 @@ const gate = require('./coverage-gate.cjs');
 const {loadReport, realPath, isInside} = require('./coverage-util.cjs');
 const {inventory} = require('./coverage-coveragepy.cjs');
 
-// The coverage.py reports are real coverage.py 7.13.0 `coverage json` output for the
-// small Python trees below, so these tests qualify the native format without Python.
-const FIXTURES = path.join(__dirname, '..', 'test', 'fixtures', 'coveragepy');
-const native = name => JSON.parse(fs.readFileSync(path.join(FIXTURES, `${name}.json`), 'utf8'));
+// The coverage.py reports below are format-3 branch-aware measurements of the small Python trees
+// the tests write. They are built inline, so these unit tests read no committed report or profile.
+const pyEntry = ({executed = [], missing = [], excluded = [], taken = [], untaken = [], summary = {}} = {}) => ({
+  excluded_lines: excluded, executed_branches: taken, missing_branches: untaken, executed_lines: executed, missing_lines: missing,
+  summary: {covered_branches: taken.length, covered_lines: executed.length, excluded_lines: excluded.length,
+    missing_branches: untaken.length, missing_lines: missing.length, num_branches: taken.length + untaken.length,
+    num_partial_branches: untaken.filter(([origin]) => executed.includes(origin)).length,
+    num_statements: executed.length + missing.length, ...summary},
+});
+const pyReport = (files, meta = {}) => ({
+  files: {'__init__.py': pyEntry(), ...files},
+  meta: {branch_coverage: true, format: 3, show_contexts: false, version: '7.13.0', ...meta},
+});
+const SERVICE = () => pyEntry({executed: [1, 2, 3, 4], taken: [[2, 3], [2, 4]]});
+const PY_REPORTS = {
+  full: () => pyReport({'service.py': SERVICE()}),
+  partial: () => pyReport({'service.py': pyEntry({executed: [1, 2, 3], missing: [4], taken: [[2, 3]], untaken: [[2, 4]]})}),
+  unloaded: () => pyReport({'service.py': SERVICE(), 'unloaded.py': pyEntry({missing: [1, 2]})}),
+  nobranch: () => pyReport({'service.py': pyEntry({executed: [1, 2, 3, 4]})}, {branch_coverage: false}),
+  'exclude-line': () => pyReport({'service.py': pyEntry({executed: [1, 2, 3], excluded: [4]})}),
+  'exclude-partial': () => pyReport({'service.py': pyEntry({executed: [1, 2, 3], missing: [4], taken: [[2, 3]], summary: {covered_branches: 2, num_branches: 2}})}),
+  loop: () => pyReport({'service.py': SERVICE(), 'loop.py': pyEntry({executed: [1, 2, 3, 4], taken: [[2, -1], [2, 3], [3, 2], [3, 4]]})}),
+  documented: () => pyReport({'service.py': SERVICE(), 'documented.py': pyEntry({executed: [1, 2], summary: {num_statements: 1, covered_lines: 1}})}),
+  'launch-full': () => pyReport({'service.py': SERVICE(), launch: pyEntry({executed: [2, 3, 4, 5], taken: [[3, 4], [3, 5]]})}),
+  'launch-partial': () => pyReport({'service.py': SERVICE(), launch: pyEntry({executed: [2, 3, 4], missing: [5], taken: [[3, 4]], untaken: [[3, 5]]})}),
+};
+const inlineReport = name => PY_REPORTS[name]();
 const SOURCE = 'def choose(ok):\n    if ok:\n        return 1\n    return 0\n';
 const LOOP = 'def walk(items):\n    for item in items:\n        if item:\n            return item\n';
 const cwd = process.cwd();
@@ -245,48 +268,48 @@ test('Istanbul rejects malformed maps, hits and locations', () => istanbul(({rep
 
 // ---- coverage.py ----
 
-test('real coverage.py decision exits are exact; percentages are irrelevant', () => python(root => {
-  const report = native('full');
+test('coverage.py decision exits are exact; percentages are irrelevant', () => python(root => {
+  const report = inlineReport('full');
   assert.deepEqual(checkPy(report, root), {lines: [4, 4], branches: [2, 2]});
   report.files['service.py'].summary.percent_covered = 0;
   report.totals = {percent_covered: 0};
   assert.deepEqual(checkPy(report, root).lines, [4, 4]);
 }));
 
-test('real partial coverage, unloaded modules and missing branch data cannot pass', () => python((root, directory) => {
-  const partial = native('partial');
+test('partial coverage, unloaded modules and missing branch data cannot pass', () => python((root, directory) => {
+  const partial = inlineReport('partial');
   messages(() => checkPy(partial, root), /1 uncovered/);
   assert.deepEqual(gate.counters(partial, root, 'coveragepy', root), {lines: [4, 3], branches: [2, 1]});
   write(root, {'unloaded.py': 'def unused():\n    return 1\n'});
-  const unloaded = native('unloaded');
+  const unloaded = inlineReport('unloaded');
   assert.deepEqual(unloaded.files['unloaded.py'].missing_lines, [1, 2]);
   messages(() => checkPy(unloaded, root), /2 uncovered/);
   delete unloaded.files['unloaded.py'];
   messages(() => checkPy(unloaded, root), /Missing application Python.*unloaded\.py/);
-  messages(() => checkPy(native('nobranch'), root), /branch-aware native/);
+  messages(() => checkPy(inlineReport('nobranch'), root), /branch-aware native/);
   fs.rmSync(path.join(root, 'unloaded.py'));
   assert.equal(directory, path.dirname(root));
 }));
 
-test('real configured exclusions cannot hide failures', () => python(root => {
-  messages(() => checkPy(native('exclude-line'), root), /Excluded Python/);
-  messages(() => checkPy(native('exclude-partial'), root), /Inconsistent|summary disagrees/);
+test('configured exclusions cannot hide failures', () => python(root => {
+  messages(() => checkPy(inlineReport('exclude-line'), root), /Excluded Python/);
+  messages(() => checkPy(inlineReport('exclude-partial'), root), /Inconsistent|summary disagrees/);
 }));
 
-test('real loop exits, negative destinations and docstring-only statements are measured exactly', () => python(root => {
+test('loop exits, negative destinations and docstring-only statements are measured exactly', () => python(root => {
   write(root, {'loop.py': LOOP});
-  const loop = native('loop');
+  const loop = inlineReport('loop');
   assert.ok(loop.files['loop.py'].executed_branches.some(([, target]) => target < 0));
   assert.deepEqual(checkPy(loop, root).branches, [6, 6]);
   fs.rmSync(path.join(root, 'loop.py'));
   write(root, {'documented.py': '"""Module documentation."""\nvalue = 1\n'});
-  const documented = native('documented');
+  const documented = inlineReport('documented');
   assert.equal(documented.files['documented.py'].summary.num_statements, 1);
   assert.deepEqual(checkPy(documented, root).lines, [5, 5]);
 }));
 
 test('the source inventory keeps entrypoints, configuration, migrations and generated code', () => python(root => {
-  const report = native('full');
+  const report = inlineReport('full');
   for (const name of ['manage.py', 'config/settings.py', 'apps/migrations/0001_initial.py', 'proto/generated_pb2.py']) {
     write(root, {[name]: 'application_value = 1\n'});
     messages(() => checkPy(report, root), /Missing application Python/);
@@ -300,15 +323,15 @@ test('the source inventory keeps entrypoints, configuration, migrations and gene
   assert.deepEqual(checkPy(report, root).lines, [4, 4]);
 }));
 
-test('real extensionless entrypoints are inventoried statically and measured exactly', () => python(root => {
+test('extensionless entrypoints are inventoried statically and measured exactly', () => python(root => {
   write(root, {launch: '#!/usr/bin/env python3\n' + SOURCE});
-  const complete = native('launch-full');
+  const complete = inlineReport('launch-full');
   assert.ok(complete.files.launch);
   assert.deepEqual(checkPy(complete, root), {lines: [8, 8], branches: [4, 4]});
-  const partial = native('launch-partial');
+  const partial = inlineReport('launch-partial');
   assert.deepEqual(gate.counters(partial, root, 'coveragepy', root), {lines: [8, 7], branches: [4, 3]});
   messages(() => checkPy(partial, root), /1 uncovered/);
-  messages(() => checkPy(native('full'), root), /Missing application Python.*launch/);
+  messages(() => checkPy(inlineReport('full'), root), /Missing application Python.*launch/);
 }));
 
 test('Python shebangs are classified without executing the file', () => python((root, directory) => {
@@ -342,7 +365,7 @@ test('malformed, unsupported and relative Python shebangs fail closed', () => py
 }));
 
 test('non-Python and excluded extensionless files stay outside the inventory', () => python(root => {
-  const report = native('full');
+  const report = inlineReport('full');
   const files = {shell: '#!/bin/sh\necho ready\n', 'env-shell': '#!/usr/bin/env bash\necho ready\n', text: 'application documentation\n',
     binary: '\x00\xff\n', 'large-binary': 'x'.repeat(10000), 'not-an-interpreter': '#!/usr/bin/python-helper\n',
     'tests/launch': '#!/usr/bin/env python3\ninvalid excluded source\n', test_launch: '#!/usr/bin/python3\ninvalid excluded source\n',
@@ -353,7 +376,7 @@ test('non-Python and excluded extensionless files stay outside the inventory', (
 }));
 
 test('dependency and test symlink directories are not inspected but other links fail closed', () => python((root, directory) => {
-  const report = native('full');
+  const report = inlineReport('full');
   const external = path.join(directory, 'external');
   write(external, {launch: '#!/usr/bin/env python3\ninvalid outside source\n'});
   for (const name of ['node_modules', 'venv', '.venv', 'test', 'tests']) {
@@ -369,7 +392,7 @@ test('dependency and test symlink directories are not inspected but other links 
 }));
 
 test('invalid, undecodable and ignore-directive sources are rejected while strings are not directives', () => python(root => {
-  const report = native('full');
+  const report = inlineReport('full');
   for (const directive of ['# pragma: no cover', '# PRAGMA: no branch', '# pragma : no   branch', '# pragma no branch', '#pragmanocover']) {
     fs.writeFileSync(path.join(root, 'service.py'), SOURCE + directive + '\n');
     messages(() => checkPy(report, root), /ignore directives/);
@@ -397,7 +420,7 @@ test('invalid, undecodable and ignore-directive sources are rejected while strin
 }));
 
 test('line counting follows Python line terminators and only strings, comments and blanks are non-executable', () => python(root => {
-  const report = native('full');
+  const report = inlineReport('full');
   for (const text of ['', '"""Module documentation."""\n', '# Empty package\n', "'a' \"b\"\n\f\n# c\r\n", 'r"x" u"y" R\'z\'\n']) {
     fs.writeFileSync(path.join(root, '__init__.py'), text);
     assert.deepEqual(checkPy(report, root).lines, [4, 4], JSON.stringify(text));
@@ -422,7 +445,7 @@ test('line counting follows Python line terminators and only strings, comments a
 }));
 
 test('absolute and cwd-relative native paths resolve without substitution', () => python((root, directory) => {
-  const report = native('full');
+  const report = inlineReport('full');
   const absolute = Object.fromEntries(Object.entries(report.files).map(([name, entry]) => [path.join(root, name), entry]));
   assert.deepEqual(checkPy({...report, files: absolute}, root).branches, [2, 2]);
   const relative = Object.fromEntries(Object.entries(report.files).map(([name, entry]) => ['src/' + name, entry]));
@@ -430,7 +453,7 @@ test('absolute and cwd-relative native paths resolve without substitution', () =
 }));
 
 test('foreign, unsafe, duplicate, symbolic and non-production report entries cannot satisfy coverage', () => python((root, directory) => {
-  const report = native('full');
+  const report = inlineReport('full');
   const foreign = structuredClone(report);
   foreign.files[path.join(directory, 'dependency.py')] = {untrusted: 'ignored'};
   assert.deepEqual(checkPy(foreign, root).lines, [4, 4]);
@@ -451,7 +474,7 @@ test('foreign, unsafe, duplicate, symbolic and non-production report entries can
 }));
 
 test('missing, empty or incompatible coverage.py metadata cannot claim coverage', () => python(root => {
-  const report = native('full');
+  const report = inlineReport('full');
   for (const value of [null, [], {}, {meta: null}, {...report, meta: {}}]) messages(() => checkPy(value, root), /branch-aware native/);
   for (const [key, value] of [['format', 2], ['format', true], ['branch_coverage', 1], ['branch_coverage', false], ['version', null], ['version', '']]) {
     const changed = structuredClone(report); changed.meta[key] = value;
@@ -463,7 +486,7 @@ test('missing, empty or incompatible coverage.py metadata cannot claim coverage'
 }));
 
 test('invalid, duplicate or conflicting line and decision-exit data fails', () => python(root => {
-  const changed = update => {const value = structuredClone(native('full')); update(value.files['service.py']); return value;};
+  const changed = update => {const value = structuredClone(inlineReport('full')); update(value.files['service.py']); return value;};
   for (const value of [null, {}, [true], [0], [-1], [1000], ['1'], [1, 1]]) {
     messages(() => checkPy(changed(entry => {entry.executed_lines = value;}), root), /line numbers/);
   }
@@ -479,11 +502,11 @@ test('invalid, duplicate or conflicting line and decision-exit data fails', () =
 }));
 
 test('missing, invalid or inconsistent integer summaries fail', () => python(root => {
-  const summary = native('full').files['service.py'].summary;
+  const summary = inlineReport('full').files['service.py'].summary;
   for (const value of [null, {}, {...summary, covered_lines: true}, {...summary, covered_lines: -1}, {...summary, covered_lines: 5},
     {...summary, num_statements: 5}, {...summary, num_statements: 0, covered_lines: 0}, {...summary, num_branches: 0},
     {...summary, num_partial_branches: 1}, {...summary, missing_branches: '0'}]) {
-    const report = native('full'); report.files['service.py'].summary = value;
+    const report = inlineReport('full'); report.files['service.py'].summary = value;
     messages(() => checkPy(report, root), /summary disagrees/);
   }
 }));
@@ -496,7 +519,7 @@ function plan(run) {
     const frontend = path.join(directory, 'frontend', 'app', 'service.js');
     write(directory, {'frontend.json': JSON.stringify({[frontend]: {path: frontend,
       statementMap: {0: {start: {line: 1}}}, s: {0: 1}, branchMap: {0: {locations: [{}, {}]}}, b: {0: [1, 1]}}})});
-    write(directory, {'backend/service.py': SOURCE, 'backend/__init__.py': '', 'backend.json': JSON.stringify(native('full'))});
+    write(directory, {'backend/service.py': SOURCE, 'backend/__init__.py': '', 'backend.json': JSON.stringify(inlineReport('full'))});
     const parts = [{format: 'istanbul', report: 'frontend.json', source_directory: 'frontend/app'},
       {format: 'coveragepy', report: 'backend.json', source_directory: 'backend'}];
     return run({directory, parts, frontend});
@@ -508,7 +531,7 @@ test('every native part is measured separately, never merged, and each must be e
   assert.deepEqual(result.totals, {lines: [5, 5], branches: [4, 4]});
   assert.deepEqual(result.parts.map(part => part.counts.lines), [[1, 1], [4, 4]]);
   assert.deepEqual(Object.keys(result.parts[0]), ['format', 'report', 'source_directory', 'counts']);
-  fs.writeFileSync(path.join(directory, 'backend.json'), JSON.stringify(native('partial')));
+  fs.writeFileSync(path.join(directory, 'backend.json'), JSON.stringify(inlineReport('partial')));
   assert.deepEqual(gate.measurePlan(parts, directory).totals, {lines: [5, 4], branches: [4, 3]});
   messages(() => gate.checkPlan(parts, directory), /backend\.json has uncovered/);
 }));
@@ -611,34 +634,154 @@ test('the command line checks reports and plans and exits nonzero with a reason 
 
 // ---- Go ----
 
-// The profiles are real `go test -coverpkg=./... -coverprofile` output (Go 1.27.3) for the tree
-// in test/fixtures/go/app. They keep Go's repeated per-package-binary rows.
-const GO_FIXTURES = path.join(__dirname, '..', 'test', 'fixtures', 'go');
-const goProfile = name => fs.readFileSync(path.join(GO_FIXTURES, `${name}.out`), 'utf8');
+// The Go module and profiles below are the go test -coverpkg=./... -coverprofile output (Go 1.27.3)
+// for that module, written inline. Profiles keep Go's repeated per-package-binary rows.
+const GO_MODULE = {
+  "go.mod": [
+    "module example.com/fixture\n" +
+    "\n" +
+    "go 1.22\n"
+  ].join(''),
+  "service.go": [
+    "package app\n" +
+    "\n" +
+    "// Choose returns one for a truthy value and zero otherwise.\n" +
+    "func Choose(ok bool) int {\n" +
+    "\tif ok {\n" +
+    "\t\treturn 1\n" +
+    "\t}\n" +
+    "\treturn 0\n" +
+    "}\n" +
+    "\n" +
+    "// Both has a short-circuit operand.\n" +
+    "func Both(a, b bool) bool {\n" +
+    "\treturn a && b\n" +
+    "}\n"
+  ].join(''),
+  "idle/idle.go": [
+    "package idle\n" +
+    "\n" +
+    "// Never is not loaded by any test.\n" +
+    "func Never() int {\n" +
+    "\treturn 1\n" +
+    "}\n"
+  ].join(''),
+  "idle/types.go": [
+    "package idle\n" +
+    "\n" +
+    "// Name has no executable statements.\n" +
+    "type Name string\n"
+  ].join(''),
+  "util/util.go": [
+    "package util\n" +
+    "\n" +
+    "// Pick selects a label.\n" +
+    "func Pick(n int) string {\n" +
+    "\tswitch n {\n" +
+    "\tcase 1:\n" +
+    "\t\treturn \"one\"\n" +
+    "\tdefault:\n" +
+    "\t\treturn \"many\"\n" +
+    "\t}\n" +
+    "}\n"
+  ].join(''),
+};
+const GO_PROFILES = {
+  "full-set": [
+    "mode: set\n" +
+    "example.com/fixture/service.go:5.2,5.8 1 0\n" +
+    "example.com/fixture/service.go:6.3,7.1 1 0\n" +
+    "example.com/fixture/service.go:8.2,8.10 1 0\n" +
+    "example.com/fixture/service.go:13.2,14.1 1 0\n" +
+    "example.com/fixture/idle/idle.go:5.2,6.1 1 1\n" +
+    "example.com/fixture/util/util.go:5.2,5.11 1 0\n" +
+    "example.com/fixture/util/util.go:7.3,7.15 1 0\n" +
+    "example.com/fixture/util/util.go:9.3,9.16 1 0\n" +
+    "example.com/fixture/service.go:5.2,5.8 1 1\n" +
+    "example.com/fixture/service.go:6.3,7.1 1 1\n" +
+    "example.com/fixture/service.go:8.2,8.10 1 1\n" +
+    "example.com/fixture/service.go:13.2,14.1 1 1\n" +
+    "example.com/fixture/idle/idle.go:5.2,6.1 1 0\n" +
+    "example.com/fixture/util/util.go:5.2,5.11 1 0\n" +
+    "example.com/fixture/util/util.go:7.3,7.15 1 0\n" +
+    "example.com/fixture/util/util.go:9.3,9.16 1 0\n" +
+    "example.com/fixture/service.go:5.2,5.8 1 0\n" +
+    "example.com/fixture/service.go:6.3,7.1 1 0\n" +
+    "example.com/fixture/service.go:8.2,8.10 1 0\n" +
+    "example.com/fixture/service.go:13.2,14.1 1 0\n" +
+    "example.com/fixture/idle/idle.go:5.2,6.1 1 0\n" +
+    "example.com/fixture/util/util.go:5.2,5.11 1 1\n" +
+    "example.com/fixture/util/util.go:7.3,7.15 1 1\n" +
+    "example.com/fixture/util/util.go:9.3,9.16 1 1\n"
+  ].join(''),
+  "full-atomic": [
+    "mode: atomic\n" +
+    "example.com/fixture/service.go:5.2,5.8 1 2\n" +
+    "example.com/fixture/service.go:6.3,7.1 1 1\n" +
+    "example.com/fixture/service.go:8.2,8.10 1 1\n" +
+    "example.com/fixture/service.go:13.2,14.1 1 2\n" +
+    "example.com/fixture/idle/idle.go:5.2,6.1 1 0\n" +
+    "example.com/fixture/util/util.go:5.2,5.11 1 0\n" +
+    "example.com/fixture/util/util.go:7.3,7.15 1 0\n" +
+    "example.com/fixture/util/util.go:9.3,9.16 1 0\n" +
+    "example.com/fixture/service.go:5.2,5.8 1 0\n" +
+    "example.com/fixture/service.go:6.3,7.1 1 0\n" +
+    "example.com/fixture/service.go:8.2,8.10 1 0\n" +
+    "example.com/fixture/service.go:13.2,14.1 1 0\n" +
+    "example.com/fixture/idle/idle.go:5.2,6.1 1 0\n" +
+    "example.com/fixture/util/util.go:5.2,5.11 1 2\n" +
+    "example.com/fixture/util/util.go:7.3,7.15 1 1\n" +
+    "example.com/fixture/util/util.go:9.3,9.16 1 1\n" +
+    "example.com/fixture/service.go:5.2,5.8 1 0\n" +
+    "example.com/fixture/service.go:6.3,7.1 1 0\n" +
+    "example.com/fixture/service.go:8.2,8.10 1 0\n" +
+    "example.com/fixture/service.go:13.2,14.1 1 0\n" +
+    "example.com/fixture/idle/idle.go:5.2,6.1 1 1\n" +
+    "example.com/fixture/util/util.go:5.2,5.11 1 0\n" +
+    "example.com/fixture/util/util.go:7.3,7.15 1 0\n" +
+    "example.com/fixture/util/util.go:9.3,9.16 1 0\n"
+  ].join(''),
+  "partial-count": [
+    "mode: count\n" +
+    "example.com/fixture/service.go:5.2,5.8 1 2\n" +
+    "example.com/fixture/service.go:6.3,7.1 1 1\n" +
+    "example.com/fixture/service.go:8.2,8.10 1 1\n" +
+    "example.com/fixture/service.go:13.2,14.1 1 2\n" +
+    "example.com/fixture/idle/idle.go:5.2,6.1 1 0\n" +
+    "example.com/fixture/util/util.go:5.2,5.11 1 0\n" +
+    "example.com/fixture/util/util.go:7.3,7.15 1 0\n" +
+    "example.com/fixture/util/util.go:9.3,9.16 1 0\n" +
+    "example.com/fixture/util/util.go:5.2,5.11 1 0\n" +
+    "example.com/fixture/util/util.go:7.3,7.15 1 0\n" +
+    "example.com/fixture/util/util.go:9.3,9.16 1 0\n" +
+    "example.com/fixture/idle/idle.go:5.2,6.1 1 0\n"
+  ].join(''),
+};
+const inlineProfile = name => GO_PROFILES[name];
 const withGoTree = run => temp(directory => {
-  fs.cpSync(path.join(GO_FIXTURES, 'app'), directory, {recursive: true});
+  write(directory, GO_MODULE);
   return run(directory);
 });
 const checkGo = (report, directory) => gate.check(report, directory, 'go', directory);
 
 test('native Go profiles count statements and basic blocks, aggregating repeated rows as a union', () => withGoTree(directory => {
-  assert.deepEqual(checkGo(goProfile('full-set'), directory), {lines: [8, 8], branches: [8, 8]});
-  assert.deepEqual(checkGo(goProfile('full-atomic'), directory), {lines: [8, 8], branches: [8, 8]});
-  const partial = gate.measure(goProfile('partial-count'), directory, 'go', directory);
+  assert.deepEqual(checkGo(inlineProfile('full-set'), directory), {lines: [8, 8], branches: [8, 8]});
+  assert.deepEqual(checkGo(inlineProfile('full-atomic'), directory), {lines: [8, 8], branches: [8, 8]});
+  const partial = gate.measure(inlineProfile('partial-count'), directory, 'go', directory);
   assert.deepEqual(partial, {lines: [8, 4], branches: [8, 4]});
-  messages(() => checkGo(goProfile('partial-count'), directory), /lines: 4 uncovered/);
+  messages(() => checkGo(inlineProfile('partial-count'), directory), /lines: 4 uncovered/);
 }));
 
 test('a Go source subdirectory binds to its enclosing module and ignores profile rows outside it', () => withGoTree(directory => {
   const util = path.join(directory, 'util');
-  assert.deepEqual(gate.check(goProfile('full-set'), util, 'go', directory), {lines: [3, 3], branches: [3, 3]});
+  assert.deepEqual(gate.check(inlineProfile('full-set'), util, 'go', directory), {lines: [3, 3], branches: [3, 3]});
   fs.appendFileSync(path.join(directory, 'service.go'), '// no trailing newline');
   fs.writeFileSync(path.join(directory, 'tail.go'), 'package app // trailing comment');
-  assert.deepEqual(checkGo(goProfile('full-set'), directory), {lines: [8, 8], branches: [8, 8]});
+  assert.deepEqual(checkGo(inlineProfile('full-set'), directory), {lines: [8, 8], branches: [8, 8]});
 }));
 
 test('Go sources absent from the profile, or conflicting with it, fail closed', () => withGoTree(directory => {
-  const full = goProfile('full-set');
+  const full = inlineProfile('full-set');
   messages(() => checkGo(full.split('\n').filter(row => !row.includes('util/util.go')).join('\n'), directory), /missing from the profile.*util\.go/);
   // A declaration-only file needs no entry; a file with functions always does.
   fs.writeFileSync(path.join(directory, 'extra.go'), 'package app\n\n// func in a comment, "func" in a string\nconst c = `func`\nvar r = \'f\'\n/* func */\n');
@@ -648,7 +791,7 @@ test('Go sources absent from the profile, or conflicting with it, fail closed', 
 }));
 
 test('malformed, stale and wrong-source Go profiles are rejected', () => withGoTree(directory => {
-  const full = goProfile('full-set');
+  const full = inlineProfile('full-set');
   const row = 'example.com/fixture/service.go:5.2,5.8 1 1';
   const bad = (text, pattern) => messages(() => checkGo(text, directory), pattern);
   bad('', /mode line/);
@@ -675,10 +818,10 @@ test('Go source inventory skips tests, dependencies and nested modules and rejec
   }
   fs.writeFileSync(path.join(directory, 'nested', 'go.mod'), 'module example.com/nested\n');
   fs.writeFileSync(path.join(directory, 'service_test.go'), 'package app\n\nfunc helper() {}\n');
-  assert.deepEqual(checkGo(goProfile('full-set'), directory), {lines: [8, 8], branches: [8, 8]});
+  assert.deepEqual(checkGo(inlineProfile('full-set'), directory), {lines: [8, 8], branches: [8, 8]});
   const invalid = (text, pattern) => {
     fs.writeFileSync(path.join(directory, 'bad.go'), text);
-    messages(() => checkGo(goProfile('full-set'), directory), pattern);
+    messages(() => checkGo(inlineProfile('full-set'), directory), pattern);
     fs.rmSync(path.join(directory, 'bad.go'));
   };
   invalid(Buffer.from([0xff, 0xfe]), /Invalid Go application source/);
@@ -686,13 +829,13 @@ test('Go source inventory skips tests, dependencies and nested modules and rejec
     invalid(text, /Invalid Go application source/);
   }
   fs.symlinkSync(path.join(directory, 'service.go'), path.join(directory, 'link.go'));
-  messages(() => checkGo(goProfile('full-set'), directory), /Symbolic Go application source/);
+  messages(() => checkGo(inlineProfile('full-set'), directory), /Symbolic Go application source/);
   fs.rmSync(path.join(directory, 'link.go'));
   fs.symlinkSync(path.join(directory, 'util'), path.join(directory, 'alias'));
-  messages(() => checkGo(goProfile('full-set'), directory), /Symbolic Go application source/);
+  messages(() => checkGo(inlineProfile('full-set'), directory), /Symbolic Go application source/);
   fs.rmSync(path.join(directory, 'alias'));
   fs.symlinkSync(path.join(directory, 'missing-target'), path.join(directory, 'broken'));
-  assert.deepEqual(checkGo(goProfile('full-set'), directory), {lines: [8, 8], branches: [8, 8]});
+  assert.deepEqual(checkGo(inlineProfile('full-set'), directory), {lines: [8, 8], branches: [8, 8]});
 }));
 
 test('Go module and source discovery fail without a usable go.mod or Go sources', () => temp(directory => {
@@ -712,16 +855,16 @@ test('Go module and source discovery fail without a usable go.mod or Go sources'
 
 test('the command line reads Go text profiles, labels the measurement and plans accept the go format', () => withGoTree(directory => {
   const report = path.join(directory, 'cover.out');
-  fs.writeFileSync(report, goProfile('full-set'));
+  fs.writeFileSync(report, inlineProfile('full-set'));
   let out = '';
   assert.equal(gate.main(['check', report, directory, 'go'], {cwd: directory, stdout: text => {out += text;}, stderr: () => {}}), 0);
   assert.match(out, /lines: 8\/8\nbranches: 8\/8\nnote: go lines are statements and go branches are basic blocks/);
-  fs.writeFileSync(report, goProfile('partial-count'));
+  fs.writeFileSync(report, inlineProfile('partial-count'));
   let err = '';
   assert.equal(gate.main(['check', report, directory, 'go'], {cwd: directory, stdout: () => {}, stderr: text => {err += text;}}), 1);
   assert.match(err, /uncovered/);
   const parts = [{format: 'go', report: 'cover.out', source_directory: '.'}];
   assert.deepEqual(gate.measurePlan(parts, directory).totals, {lines: [8, 4], branches: [8, 4]});
-  fs.writeFileSync(report, goProfile('full-set'));
+  fs.writeFileSync(report, inlineProfile('full-set'));
   assert.deepEqual(gate.checkPlan(parts, directory).totals, {lines: [8, 8], branches: [8, 8]});
 }));
