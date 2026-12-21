@@ -5,8 +5,9 @@ application. A repository whose existing coverage is far below that can opt in t
 a different gate instead of being blocked by it:
 
 > Every line and branch the pull request **adds or modifies** must be covered,
-> and the repository-wide line and branch coverage must not fall below the base
-> revision's.
+> and the repository-wide count of **uncovered** lines and of **uncovered**
+> branches must not rise above the base revision's. Coverage percentages are not
+> compared, so deleting covered code cannot fail the gate by lowering the ratio.
 
 Nothing changes for a repository that does not opt in: with the setting unset
 (or `exact`) the gate, its output and the assessment and approval wording are
@@ -131,10 +132,21 @@ mode a plan whose parts all lack branches still fails (`No branches measured`); 
 
 ## Regression rule
 
-For lines and for branches, `covered/total` of the pull request must be at least
-`covered/total` of the baseline, compared exactly with integer arithmetic. A
-failure prints both fractions, for example `(base 5/10, now 4/10)`. A
-baseline total of zero is accepted for a metric the repository does not have.
+The ratchet compares **uncovered counts**, not percentages. For lines and for
+branches, uncovered = total minus covered. The pull request's uncovered line count
+must not exceed the baseline's, and its uncovered branch count must not exceed the
+baseline's. The two metrics are compared independently: an increase in either one
+fails, and a decrease in one does not offset an increase in the other.
+
+Example: a baseline with 8 uncovered lines and 16 uncovered branches passes a pull
+request that still has 8 uncovered lines and 16 uncovered branches, even when its
+covered ratio is lower because covered code was deleted. The same pull request with
+9 uncovered lines fails with `lines: repository-wide uncovered lines rose (base 8
+uncovered, now 9 uncovered)`. A baseline total of zero is accepted for a metric the
+repository does not have.
+
+The changed-line rule above is unchanged: every changed line and branch must still be
+covered, and a failure there is reported as before.
 
 ## Limits
 
